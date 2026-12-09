@@ -204,47 +204,20 @@ def test_repo_hlsl_and_cs_hooks() -> None:
     adapter_cs = adapter_path.read_text(encoding="utf-8")
     assert "Hidden/lilToonCutoutOutline" in adapter_cs
     assert "TransformLilToonShaderSource" in adapter_cs
-    assert "OAS_LILTOON_GEN_V3" in adapter_cs
-    assert "GetMappedPassShaderName" in adapter_cs
-    assert "ExtractUsePassShaderNames" in adapter_cs
-    assert "IsLilContainerSource" in adapter_cs
-    assert "lilPassShaderName" in adapter_cs
-    assert ".lilcontainer" in adapter_cs
-
-    # Verify lilToon 2.x .lilcontainer lilPassShaderName redirection
-    mock_container = (
-        'Shader "Hidden/lilToonOutline"\n{\n    Properties\n    {\n        lilProperties "DefaultOpaque"\n    }\n'
-        '    lilPassShaderName "Hidden/ltspass_opaque"\n    lilSubShaderBRP "DefaultUsePass"\n}\n'
-    )
-    rewritten_container = re.sub(
-        r'lilPassShaderName\s+"([^"]+)"',
-        lambda m: 'lilPassShaderName "Hidden/OpenAvatarShield/lilToon/OSC/Pass/ltspass_opaque"'
-        if m.group(1) == "Hidden/ltspass_opaque"
-        else m.group(0),
-        mock_container,
-    )
-    assert 'lilPassShaderName "Hidden/OpenAvatarShield/lilToon/OSC/Pass/ltspass_opaque"' in rewritten_container
-
-    # Verify UsePass redirection on realistic lilToon wrapper + ltspass_opaque pass-provider
-    mock_wrapper = (
-        'Shader "Hidden/lilToonOutline"\n{\n    Properties { _MainTex ("MainTex", 2D) = "white" {} }\n'
-        '    SubShader {\n        UsePass "Hidden/ltspass_opaque/FORWARD"\n'
-        '        UsePass "Hidden/ltspass_opaque/FORWARD_OUTLINE"\n    }\n}\n'
-    )
-    rewritten_wrapper = re.sub(
-        r'UsePass\s+"([^"]+)/([^"/]+)"',
-        lambda m: f'UsePass "Hidden/OpenAvatarShield/lilToon/OSC/Pass/ltspass_opaque/{m.group(2)}"'
-        if m.group(1) == "Hidden/ltspass_opaque"
-        else m.group(0),
-        mock_wrapper,
-    )
-    assert 'UsePass "Hidden/OpenAvatarShield/lilToon/OSC/Pass/ltspass_opaque/FORWARD"' in rewritten_wrapper
-    assert 'UsePass "Hidden/OpenAvatarShield/lilToon/OSC/Pass/ltspass_opaque/FORWARD_OUTLINE"' in rewritten_wrapper
+    assert "OAS_LILTOON_GEN_V4" in adapter_cs
+    assert "lilCustomShaderDatas.lilblock" in adapter_cs
+    assert "lilCustomShaderProperties.lilblock" in adapter_cs
+    assert "lilCustomShaderInsert.lilblock" in adapter_cs
+    assert "custom_insert.hlsl" in adapter_cs
+    assert "ltspass_opaque.lilcontainer" in adapter_cs
+    assert "DefaultUsePassOutline" in adapter_cs
+    assert "DefaultTwoSide" in adapter_cs
+    assert 'Replace \\"#pragma target 3.5\\" \\"#pragma target 4.0\\"' in adapter_cs
 
     mp_cs = (REPO_ROOT / "Editor/MaterialPatchPass.cs").read_text(encoding="utf-8")
     assert "new Material(targetShader)" in mp_cs and "CopyPropertiesFromMaterial(src)" in mp_cs
 
-    print("[PASS] Test 3 (Repo HLSL/Shader/LilToonAdapter V2 UsePass + MaterialVariant hooks): verified")
+    print("[PASS] Test 3 (Repo HLSL/Shader/LilToonAdapter V4 .lilcontainer + MaterialVariant hooks): verified")
 
 
 def main() -> int:

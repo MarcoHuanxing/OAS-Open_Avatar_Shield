@@ -123,7 +123,7 @@ namespace OpenAvatarShield.Editor.Inspector
                 if (config.options.autoAdaptLilToon && lilToonMaterialCount > 0 && !hasLilCompanion)
                 {
                     string warnMsg = LilToonAdapter.HasOutdatedCompanionShader(mode)
-                        ? "检测到旧版或编译异常的 lilToon 附带着色器。请点击上方「生成 / 刷新 lilToon 附带着色器」升级到 V3（原生支持 lilToon 2.x .lilcontainer 与 1.x .shader）！"
+                        ? "检测到旧版或异常的 lilToon 附带着色器。请点击上方「生成 / 刷新 lilToon 附带着色器」升级到 V4（lilToon 官方 .lilcontainer 架构，支持 PCSS 同款零损管线）！"
                         : "当前模式尚未生成 lilToon 附带着色器。请先在 Edit Mode 点击上方「生成 / 刷新 lilToon 附带着色器」后再进入 Play Mode 或上传。";
                     EditorGUILayout.HelpBox(warnMsg, MessageType.Warning);
                 }

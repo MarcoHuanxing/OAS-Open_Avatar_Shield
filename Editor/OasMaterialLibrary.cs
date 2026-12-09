@@ -131,6 +131,19 @@ namespace OpenAvatarShield.Editor
         /// </summary>
         public static Material GetOrCreate(Material src, ShieldMode mode, bool regenerate, out string error)
         {
+            try
+            {
+                return GetOrCreateInner(src, mode, regenerate, out error);
+            }
+            catch (Exception e)
+            {
+                error = "生成材质时抛出异常: " + e;
+                return null;
+            }
+        }
+
+        private static Material GetOrCreateInner(Material src, ShieldMode mode, bool regenerate, out string error)
+        {
             error = null;
             if (src == null || !LilToonAdapter.IsStockLilToonShader(src.shader))
             {

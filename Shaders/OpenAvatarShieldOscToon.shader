@@ -103,6 +103,7 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
             v2f vert(appdata v)
             {
                 v2f o;
+                UNITY_INITIALIZE_OUTPUT(v2f, o);
                 UNITY_SETUP_INSTANCE_ID(v);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
 
@@ -195,6 +196,7 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
             v2f vert(appdata v)
             {
                 v2f o;
+                UNITY_INITIALIZE_OUTPUT(v2f, o);
                 UNITY_SETUP_INSTANCE_ID(v);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
 
@@ -262,6 +264,7 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
             v2f_shadow vertShadow(appdata_shadow v)
             {
                 v2f_shadow o;
+                UNITY_INITIALIZE_OUTPUT(v2f_shadow, o);
                 UNITY_SETUP_INSTANCE_ID(v);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
 

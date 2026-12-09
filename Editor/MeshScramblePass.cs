@@ -47,13 +47,13 @@ namespace OpenAvatarShield.Editor
                     continue;
                 }
 
-                if (!IsRendererSupported(smr, state.Mode, options.autoSwapUnsupportedShaders))
+                if (!IsRendererSupported(smr, state.Mode, options.autoSwapUnsupportedShaders, options.autoAdaptLilToon))
                 {
                     state.SkippedRendererCount++;
                     string requiredProp = GetRequiredPropertyName(state.Mode);
                     Debug.LogWarning(
                         $"[OpenAvatarShield] Skipping SkinnedMeshRenderer '{smr.name}': none of its materials declare '{requiredProp}'. " +
-                        "Include the matching OpenAvatarShield HLSL header or enable 'autoSwapUnsupportedShaders'.");
+                        "Include the matching OpenAvatarShield HLSL header, enable 'autoAdaptLilToon', or enable 'autoSwapUnsupportedShaders'.");
                     continue;
                 }
 
@@ -89,7 +89,7 @@ namespace OpenAvatarShield.Editor
                         continue;
                     }
 
-                    if (!IsRendererSupported(mr, state.Mode, options.autoSwapUnsupportedShaders))
+                    if (!IsRendererSupported(mr, state.Mode, options.autoSwapUnsupportedShaders, options.autoAdaptLilToon))
                     {
                         state.SkippedRendererCount++;
                         string requiredProp = GetRequiredPropertyName(state.Mode);
@@ -119,7 +119,11 @@ namespace OpenAvatarShield.Editor
             return mode == ShieldMode.OscDualSymmetric ? OscSaltLoPropertyName : LutPropertyName;
         }
 
-        internal static bool IsRendererSupported(Renderer renderer, ShieldMode mode, bool autoSwapUnsupported)
+        internal static bool IsRendererSupported(
+            Renderer renderer,
+            ShieldMode mode,
+            bool autoSwapUnsupported,
+            bool autoAdaptLilToon = true)
         {
             if (autoSwapUnsupported)
             {
@@ -135,7 +139,15 @@ namespace OpenAvatarShield.Editor
             string requiredProp = GetRequiredPropertyName(mode);
             for (int i = 0; i < mats.Length; i++)
             {
-                if (mats[i] != null && mats[i].HasProperty(requiredProp))
+                if (mats[i] == null)
+                {
+                    continue;
+                }
+                if (mats[i].HasProperty(requiredProp))
+                {
+                    return true;
+                }
+                if (autoAdaptLilToon && LilToonAdapter.IsStockLilToonShader(mats[i].shader))
                 {
                     return true;
                 }
@@ -183,6 +195,7 @@ namespace OpenAvatarShield.Editor
             uint meshSalt = KeyDerivation.Fnv1a32(meshKey);
             var options = state.Options;
             var uvMeta = new List<Vector4>(vertCount);
+            var uvSplitSecond = new List<Vector2>(vertCount);
             displacedCount = 0;
 
             for (int i = 0; i < vertCount; i++)
@@ -192,6 +205,7 @@ namespace OpenAvatarShield.Editor
                 if (nLenSq < 1e-10f || hasBsNormalOrTangentDelta[i])
                 {
                     uvMeta.Add(new Vector4(0f, 0f, 0f, 1f));
+                    uvSplitSecond.Add(new Vector2(0f, 1f));
                     continue;
                 }
 
@@ -203,6 +217,7 @@ namespace OpenAvatarShield.Editor
                 if (tLenSq < 1e-10f)
                 {
                     uvMeta.Add(new Vector4(0f, 0f, 0f, 1f));
+                    uvSplitSecond.Add(new Vector2(0f, 1f));
                     continue;
                 }
 
@@ -214,6 +229,7 @@ namespace OpenAvatarShield.Editor
                 if (amp <= 1e-6f)
                 {
                     uvMeta.Add(new Vector4(0f, 0f, 0f, 1f));
+                    uvSplitSecond.Add(new Vector2(0f, 1f));
                     continue;
                 }
 
@@ -225,6 +241,7 @@ namespace OpenAvatarShield.Editor
                         nonce0, nonce1, state.XteaK0, state.XteaK1, state.XteaK2, state.XteaK3);
                     delta = raw * amp;
                     uvMeta.Add(new Vector4(nonce0, amp, nonce1, 1.0f));
+                    uvSplitSecond.Add(new Vector2(nonce1, 1.0f));
                 }
                 else
                 {
@@ -239,6 +256,7 @@ namespace OpenAvatarShield.Editor
                     Vector3 d2 = secrets.LutOffsets[idx2];
                     delta = ((d1 + d2) * 0.5f) * amp;
                     uvMeta.Add(new Vector4(s1, amp, s2, 1.0f));
+                    uvSplitSecond.Add(new Vector2(s2, 1.0f));
                 }
 
                 vertices[i] += N * delta.x + T * delta.y + B * delta.z;
@@ -247,6 +265,11 @@ namespace OpenAvatarShield.Editor
 
             mesh.vertices = vertices;
             mesh.SetUVs(uvChannel, uvMeta);
+            // Also populate UV(channel+1) = float2(z, 1.0) so lilToon's float2 uv3 + float2 uv4 reconstruct float4(x, amp, z, 1.0)!
+            if (uvChannel <= 6)
+            {
+                mesh.SetUVs(uvChannel + 1, uvSplitSecond);
+            }
             mesh.bounds = ExpandBounds(mesh.bounds, options.scrambleAmplitude * 2.5f);
             return mesh;
         }

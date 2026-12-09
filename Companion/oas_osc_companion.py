@@ -283,11 +283,12 @@ class OscCompanionDaemon:
         with self._lock:
             entry = self.keys_by_blueprint.get(blueprint_id)
             if entry is None:
-                if self.is_unlocked and self.active_prefix:
-                    self.send_limbs(self.active_prefix, [0] * 8)
+                prev_prefix = self.active_prefix if self.is_unlocked else None
                 self.active_blueprint = blueprint_id
                 self.active_prefix = None
                 self.is_unlocked = False
+                if prev_prefix:
+                    self.send_limbs(prev_prefix, [0] * 8)
                 self._log(f"[OAS-OSC] Unauthorized/unknown avatar '{blueprint_id}' -> key NOT sent (locked).")
                 return False
 

@@ -25,15 +25,27 @@ namespace OpenAvatarShield.Editor.Inspector
 
             int compatibleCount = 0;
             int totalRenderers = 0;
+            int lilToonMaterialCount = 0;
             var renderers = config.GetComponentsInChildren<Renderer>(includeInactive: true);
             foreach (var r in renderers)
             {
                 if (r is SkinnedMeshRenderer || (config.options.includeStaticMeshRenderers && r is MeshRenderer))
                 {
                     totalRenderers++;
-                    if (MeshScramblePass.IsRendererSupported(r, mode, config.options.autoSwapUnsupportedShaders))
+                    if (MeshScramblePass.IsRendererSupported(r, mode, config.options.autoSwapUnsupportedShaders, config.options.autoAdaptLilToon))
                     {
                         compatibleCount++;
+                    }
+                    var mats = r.sharedMaterials;
+                    if (mats != null)
+                    {
+                        for (int i = 0; i < mats.Length; i++)
+                        {
+                            if (mats[i] != null && LilToonAdapter.IsStockLilToonShader(mats[i].shader))
+                            {
+                                lilToonMaterialCount++;
+                            }
+                        }
                     }
                 }
             }
@@ -80,6 +92,19 @@ namespace OpenAvatarShield.Editor.Inspector
                     $"兼容渲染器: {compatibleCount} / {totalRenderers}";
 
                 EditorGUILayout.HelpBox(statusText, compatibleCount > 0 ? MessageType.Info : MessageType.Warning);
+            }
+
+            if (LilToonAdapter.IsLilToonInstalled())
+            {
+                EditorGUILayout.Space(2);
+                EditorGUILayout.BeginHorizontal();
+                EditorGUILayout.LabelField($"lilToon 已检测到 (材质数: {lilToonMaterialCount})", EditorStyles.miniLabel);
+                if (GUILayout.Button("生成 / 刷新 lilToon 附带着色器", GUILayout.Width(210)))
+                {
+                    int generated = LilToonAdapter.EnsureCompanionShadersGenerated(mode, forceRegenerate: true);
+                    Debug.Log($"[OpenAvatarShield] Generated {generated} lilToon companion shader(s) for mode={mode}.");
+                }
+                EditorGUILayout.EndHorizontal();
             }
 
             if (compatibleCount == 0 && totalRenderers > 0)

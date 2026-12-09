@@ -74,6 +74,9 @@ namespace OpenAvatarShield.Runtime
         [Tooltip("Also scramble static MeshFilter + MeshRenderer meshes on the avatar.")]
         public bool includeStaticMeshRenderers = true;
 
+        [Tooltip("Automatically adapt stock lilToon materials to OpenAvatarShield lilToon companion variants at NDMF build time (zero material property loss).")]
+        public bool autoAdaptLilToon = true;
+
         [Tooltip("Automatically swap materials whose shaders lack OAS properties to the matching built-in OpenAvatarShield Toon shader.")]
         public bool autoSwapUnsupportedShaders = false;
 

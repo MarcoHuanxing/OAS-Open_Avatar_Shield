@@ -54,6 +54,7 @@ namespace OpenAvatarShield.Editor
                         rigidVerticesOnly = src.rigidVerticesOnly,
                         metadataUvChannel = src.metadataUvChannel,
                         includeStaticMeshRenderers = src.includeStaticMeshRenderers,
+                        autoAdaptLilToon = src.autoAdaptLilToon,
                         autoSwapUnsupportedShaders = src.autoSwapUnsupportedShaders,
                         injectFxLayer = src.injectFxLayer,
                         keyParameterName = src.keyParameterName,

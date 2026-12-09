@@ -65,9 +65,29 @@ namespace OpenAvatarShield.Editor
                         clone = Object.Instantiate(src);
                         clone.name = src.name + "_OAS";
 
-                        if (!clone.HasProperty(requiredProp) && fallbackShader != null)
+                        if (!clone.HasProperty(requiredProp))
                         {
-                            clone.shader = fallbackShader;
+                            if (state.Options.autoAdaptLilToon && LilToonAdapter.IsStockLilToonShader(clone.shader))
+                            {
+                                Shader lilCompanion = LilToonAdapter.TryResolveCompanionShader(clone.shader, state.Mode);
+                                if (lilCompanion != null)
+                                {
+                                    // Preserve 100% of lilToon's 700+ material properties losslessly!
+                                    int savedQueue = clone.renderQueue;
+                                    clone.shader = lilCompanion;
+                                    clone.renderQueue = savedQueue;
+                                }
+                                else
+                                {
+                                    Debug.LogWarning(
+                                        $"[OpenAvatarShield] Failed to resolve lilToon companion shader for '{clone.shader.name}'. " +
+                                        "Run Tools > OpenAvatarShield > Generate lilToon Companion Shaders.");
+                                }
+                            }
+                            else if (fallbackShader != null)
+                            {
+                                clone.shader = fallbackShader;
+                            }
                         }
 
                         if (state.Mode == ShieldMode.OscDualSymmetric)

@@ -48,7 +48,9 @@ flowchart LR
 1. 在 Unity Package Manager 中通过 `Add package from disk...` 选择本仓库 [package.json](package.json)。
 2. 在 Avatar 根节点挂载 `OpenAvatarShield/Avatar Shield Config`，模式保持默认 **`OscDualSymmetric`**。
 3. 在 Inspector 密码框输入本地密钥库口令（存入 `EditorPrefs`，绝不写入场景或 `.vrca`）。
-4. 将材质切换为内置 **`OpenAvatarShield/Toon (OSC XTEA)`**，或按 [着色器一行接入指南](Shaders/Templates/lilToon_Integration_Guide.md) 接入 `lilToon` / 自定义 Shader。
+4. **着色器零手改接入（支持 `lilToon` 自动无损附带）**：
+   - 若模型使用原版 **`lilToon`**，保持默认勾选 `autoAdaptLilToon = true` 并点一下 Inspector 中的 **「生成 / 刷新 lilToon 附带着色器」**，NDMF 会在构建时自动无损适配 10 种常用 `lilToon` 变体（含 `Opaque`/`Cutout`/`Transparent`/`Outline`），保留全部 700+ 属性与原版面板；
+   - 若使用非 `lilToon` 材质，可切换为内置 **`OpenAvatarShield/Toon (OSC XTEA)`** 或按 [接入指南](Shaders/Templates/lilToon_Integration_Guide.md) 一行接入。
 5. 正常上传 Avatar：NDMF 会自动生成随机 56-bit 密钥并写入项目根目录外的 `OpenAvatarShieldVault/vault.oas.json`（强制拒绝写入 `Assets/`）。
 
 ### 2. 运行零依赖 OSC 伴侣程序（VRChat 开启 OSC）

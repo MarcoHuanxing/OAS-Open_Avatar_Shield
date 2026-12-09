@@ -225,7 +225,7 @@ def test_repo_hlsl_and_cs_hooks() -> None:
     assert 'UsePass "Hidden/OpenAvatarShield/lilToon/OSC/Pass/ltspass_opaque/FORWARD_OUTLINE"' in rewritten_wrapper
 
     mp_cs = (REPO_ROOT / "Editor/MaterialPatchPass.cs").read_text(encoding="utf-8")
-    assert "new Material(src)" in mp_cs and "clone.parent = null;" in mp_cs
+    assert "new Material(targetShader)" in mp_cs and "CopyPropertiesFromMaterial(src)" in mp_cs
 
     print("[PASS] Test 3 (Repo HLSL/Shader/LilToonAdapter V2 UsePass + MaterialVariant hooks): verified")
 

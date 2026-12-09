@@ -679,7 +679,10 @@ class OscCompanionDaemon:
                 self.send_progress(prefix, 1.0)
 
             self.is_unlocked = True
-            self._log(f"[OAS-OSC] Verified '{blueprint_id}' -> transmitted 56-bit key + Prog=1.0 on '{prefix}*'.", "ok")
+            self._log(
+                f"[OAS-OSC] Verified '{blueprint_id}' -> sent /avatar/parameters/{prefix}0..7 = {limbs} + Prog=1.0.",
+                "ok",
+            )
             return True
 
     def lock_current(self, reason: str = "manual") -> None:

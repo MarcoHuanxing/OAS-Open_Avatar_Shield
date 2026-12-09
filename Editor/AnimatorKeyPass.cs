@@ -149,6 +149,8 @@ namespace OpenAvatarShield.Editor
                 return;
             }
 
+            const string oneParam = "OAS_One";
+            EnsureParameter(fxController, oneParam, AnimatorControllerParameterType.Float, 0, 1.0f);
             for (int i = 0; i < 8; i++)
             {
                 float defVal = playModePreview ? (state.OscKeyLimbs[i] / 127.0f) : 0.0f;
@@ -167,15 +169,32 @@ namespace OpenAvatarShield.Editor
             for (int i = 0; i < 8; i++)
             {
                 string propName = MeshScramblePass.KeyPropertyName + i;
-                AnimationClip limbClip = CreateConstantPropertyClip(
-                    $"OAS_OscLimb{i}", avatarRoot, state.ProtectedRenderers, propName, 127.0f);
-                context.AssetSaver.SaveAsset(limbClip);
+                AnimationClip zeroClip = CreateConstantPropertyClip(
+                    $"OAS_OscLimb{i}_0", avatarRoot, state.ProtectedRenderers, propName, 0.0f);
+                AnimationClip maxClip = CreateConstantPropertyClip(
+                    $"OAS_OscLimb{i}_127", avatarRoot, state.ProtectedRenderers, propName, 127.0f);
+                context.AssetSaver.SaveAsset(zeroClip);
+                context.AssetSaver.SaveAsset(maxClip);
+
+                var limbTree = new BlendTree
+                {
+                    name = $"OAS_OscLimbTree{i}",
+                    blendType = BlendTreeType.Simple1D,
+                    blendParameter = paramNames[i],
+                    useAutomaticThresholds = false
+                };
+                context.AssetSaver.SaveAsset(limbTree);
+                limbTree.children = new[]
+                {
+                    new ChildMotion { motion = zeroClip, threshold = 0.0f, timeScale = 1.0f },
+                    new ChildMotion { motion = maxClip, threshold = 1.0f, timeScale = 1.0f }
+                };
 
                 childMotions[i] = new ChildMotion
                 {
-                    motion = limbClip,
+                    motion = limbTree,
                     timeScale = 1.0f,
-                    directBlendParameter = paramNames[i]
+                    directBlendParameter = oneParam
                 };
             }
             directTree.children = childMotions;
@@ -412,6 +431,8 @@ namespace OpenAvatarShield.Editor
                 return;
             }
 
+            const string oneParam = "OAS_One";
+            EnsureParameter(fxController, oneParam, AnimatorControllerParameterType.Float, 0, 1.0f);
             EnsureParameter(fxController, keyParamName, AnimatorControllerParameterType.Int, 0, 0f);
             for (int b = 0; b < 8; b++)
             {
@@ -434,15 +455,32 @@ namespace OpenAvatarShield.Editor
             var childMotions = new ChildMotion[8];
             for (int b = 0; b < 8; b++)
             {
-                AnimationClip bitClip = CreateConstantPropertyClip(
-                    $"OAS_Bit{b}_{hash}", avatarRoot, state.ProtectedRenderers, MeshScramblePass.KeyPropertyName, (float)(1 << b));
-                context.AssetSaver.SaveAsset(bitClip);
+                AnimationClip bitZeroClip = CreateConstantPropertyClip(
+                    $"OAS_Bit{b}_0_{hash}", avatarRoot, state.ProtectedRenderers, MeshScramblePass.KeyPropertyName, 0.0f);
+                AnimationClip bitHighClip = CreateConstantPropertyClip(
+                    $"OAS_Bit{b}_1_{hash}", avatarRoot, state.ProtectedRenderers, MeshScramblePass.KeyPropertyName, 8.0f * (1 << b));
+                context.AssetSaver.SaveAsset(bitZeroClip);
+                context.AssetSaver.SaveAsset(bitHighClip);
+
+                var bitTree = new BlendTree
+                {
+                    name = $"OAS_BitTree{b}_{hash}",
+                    blendType = BlendTreeType.Simple1D,
+                    blendParameter = bitParamNames[b],
+                    useAutomaticThresholds = false
+                };
+                context.AssetSaver.SaveAsset(bitTree);
+                bitTree.children = new[]
+                {
+                    new ChildMotion { motion = bitZeroClip, threshold = 0.0f, timeScale = 1.0f },
+                    new ChildMotion { motion = bitHighClip, threshold = 1.0f, timeScale = 1.0f }
+                };
 
                 childMotions[b] = new ChildMotion
                 {
-                    motion = bitClip,
+                    motion = bitTree,
                     timeScale = 1.0f,
-                    directBlendParameter = bitParamNames[b]
+                    directBlendParameter = oneParam
                 };
             }
             directTree.children = childMotions;

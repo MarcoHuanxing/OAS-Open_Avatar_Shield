@@ -338,7 +338,9 @@ namespace OpenAvatarShield.Editor
                 {
                     ctrl.name = assetNameGen.NextUnique();
                 }
-                foreach (var clip in ctrl.animationClips)
+                var controllerClips = new HashSet<AnimationClip>();
+                CollectControllerClips(ctrl, controllerClips);
+                foreach (var clip in controllerClips)
                 {
                     if (clip == null || !visitedClips.Add(clip))
                     {
@@ -360,6 +362,52 @@ namespace OpenAvatarShield.Editor
                 }
             }
 #endif
+        }
+
+        private static void CollectControllerClips(AnimatorController ctrl, HashSet<AnimationClip> clips)
+        {
+            if (ctrl == null) return;
+            foreach (var c in ctrl.animationClips)
+            {
+                if (c != null) clips.Add(c);
+            }
+            var layers = ctrl.layers;
+            if (layers == null) return;
+            for (int i = 0; i < layers.Length; i++)
+            {
+                CollectStateMachineClips(layers[i].stateMachine, clips);
+            }
+        }
+
+        private static void CollectStateMachineClips(AnimatorStateMachine sm, HashSet<AnimationClip> clips)
+        {
+            if (sm == null) return;
+            foreach (var cs in sm.states)
+            {
+                if (cs.state != null)
+                {
+                    CollectMotionClips(cs.state.motion, clips);
+                }
+            }
+            foreach (var sub in sm.stateMachines)
+            {
+                CollectStateMachineClips(sub.stateMachine, clips);
+            }
+        }
+
+        private static void CollectMotionClips(Motion motion, HashSet<AnimationClip> clips)
+        {
+            if (motion is AnimationClip clip)
+            {
+                clips.Add(clip);
+            }
+            else if (motion is BlendTree bt)
+            {
+                foreach (var ch in bt.children)
+                {
+                    CollectMotionClips(ch.motion, clips);
+                }
+            }
         }
 
         private static void RewriteClip(

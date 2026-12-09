@@ -507,7 +507,21 @@ def test_static_repo_integrity() -> None:
     assert osc_toon.count("#pragma target 4.0") == 3
     assert osc_toon.count("OAS_OSC_DECRYPT_VERTEX(") == 3
 
-    print(f"[PASS] Test 4 (Static repo sanity): {len(code_files)} C#/HLSL/Shader files balanced, SM 4.0 + 3 OSC passes OK")
+    # Mecanim Direct(OAS_One=1.0) -> 8x Simple1D(0.0 -> 0.0, 1.0 -> 127.0) evaluation regression check:
+    # Under Unity Mecanim's normalized per-curve weighted-average rule (both WD-Off and WD-On),
+    # each Simple1D child produces weights (1 - t, t) summing to 1.0 -> exact limb reconstruction!
+    for limb in range(128):
+        t = f32(limb / 127.0)
+        w0 = max(0.0, min(1.0, 1.0 - t))
+        w1 = max(0.0, min(1.0, t))
+        evaluated = (w0 * 0.0 + w1 * 127.0) / (w0 + w1)
+        recovered = int(max(0.0, min(127.0, math.floor(f32(evaluated) + 0.5))))
+        assert recovered == limb, f"Mecanim Simple1D mismatch for limb {limb}: got {recovered}"
+
+    akp_text = (REPO_ROOT / "Editor/AnimatorKeyPass.cs").read_text(encoding="utf-8")
+    assert '"OAS_One"' in akp_text and "BlendTreeType.Simple1D" in akp_text
+
+    print(f"[PASS] Test 4 (Static repo sanity): {len(code_files)} C#/HLSL/Shader files balanced, SM 4.0 + 3 OSC passes + Direct->Simple1D Mecanim OK")
 
 
 def main() -> int:

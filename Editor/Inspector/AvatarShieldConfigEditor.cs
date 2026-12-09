@@ -347,7 +347,7 @@ namespace OpenAvatarShield.Editor.Inspector
                 DrawProp(opt, "bindBlueprintId", "绑定蓝图 ID", "读取 PipelineManager.blueprintId 作为密钥库索引（OSC 模式）或密钥种子（离线模式）。");
                 DrawProp(opt, "overrideBlueprintId", "手动指定蓝图 ID（可选）", "留空则自动读取 PipelineManager；尚未上传过的新模型可临时填测试 ID。");
                 DrawProp(opt, "injectFxLayer", "自动注入 FX 控制层与同步参数", "保持开启即可，否则着色器无法在运行时收到解锁密钥。");
-                DrawProp(opt, "randomizeParameterNames", "参数名附加随机哈希后缀", "避免与模型已有 FX 参数重名。");
+                DrawProp(opt, "randomizeParameterNames", "参数名附加随机哈希后缀", "默认关闭以保持稳定参数名 OAS_K_0..7；开启后每次重传都会改参数名，进游戏须点 Action Menu → Options → OSC → Reset Config。");
 
                 if (mode == ShieldMode.OscDualSymmetric)
                 {

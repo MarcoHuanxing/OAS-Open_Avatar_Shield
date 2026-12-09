@@ -152,8 +152,8 @@ namespace OpenAvatarShield.Runtime
         [Tooltip("OfflineLut mode only: base name of the synced 8-bit Int parameter when randomizeParameterNames is disabled.")]
         public string keyParameterName = "OAS_Key";
 
-        [Tooltip("Append a short deterministic hash to injected parameter names to avoid collisions.")]
-        public bool randomizeParameterNames = true;
+        [Tooltip("Append a short deterministic hash to injected parameter names to avoid collisions (note: requires VRChat OSC Reset Config after re-upload).")]
+        public bool randomizeParameterNames = false;
 
         [Header("Exclusions")]
         [Tooltip("Optional list of Renderers to exclude from mesh scrambling and material patching.")]

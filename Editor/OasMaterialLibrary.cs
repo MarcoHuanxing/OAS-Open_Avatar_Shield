@@ -1,0 +1,192 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using OpenAvatarShield.Runtime;
+using UnityEditor;
+using UnityEngine;
+
+namespace OpenAvatarShield.Editor
+{
+    /// <summary>Persistent map: original (source) material -> generated OAS material asset.</summary>
+    internal sealed class OasMaterialMap : ScriptableObject
+    {
+        [Serializable]
+        public sealed class Entry
+        {
+            public Material source;
+            public Material generated;
+        }
+
+        public List<Entry> entries = new List<Entry>();
+
+        public Entry Find(Material src)
+        {
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (entries[i] != null && entries[i].source == src)
+                {
+                    return entries[i];
+                }
+            }
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Pre-generates real .mat assets (bound to the lilToon companion shader) for stock lilToon materials,
+    /// so build time only swaps materials instead of resolving shaders on the fly.
+    /// </summary>
+    internal static class OasMaterialLibrary
+    {
+        public const string RootDir = "Assets/OpenAvatarShield_Generated/Materials";
+
+        private static string MapPath(ShieldMode mode)
+        {
+            return $"{RootDir}/OAS_MaterialMap_{LilToonAdapter.GetModeFolder(mode)}.asset";
+        }
+
+        private static void EnsureFolder(string assetFolder)
+        {
+            if (AssetDatabase.IsValidFolder(assetFolder))
+            {
+                return;
+            }
+            string parent = Path.GetDirectoryName(assetFolder).Replace('\\', '/');
+            EnsureFolder(parent);
+            AssetDatabase.CreateFolder(parent, Path.GetFileName(assetFolder));
+        }
+
+        private static OasMaterialMap LoadMap(ShieldMode mode)
+        {
+            string path = MapPath(mode);
+            var map = AssetDatabase.LoadAssetAtPath<OasMaterialMap>(path);
+            if (map == null)
+            {
+                EnsureFolder(RootDir);
+                map = ScriptableObject.CreateInstance<OasMaterialMap>();
+                AssetDatabase.CreateAsset(map, path);
+            }
+            return map;
+        }
+
+        private static string Sanitize(string n)
+        {
+            foreach (char c in Path.GetInvalidFileNameChars())
+            {
+                n = n.Replace(c, '_');
+            }
+            return n;
+        }
+
+        /// <summary>
+        /// Returns the generated OAS material for a stock lilToon source material (creating/updating it if needed),
+        /// or null (with error set when something is wrong) if the source is not a stock lilToon material.
+        /// </summary>
+        public static Material GetOrCreate(Material src, ShieldMode mode, bool regenerate, out string error)
+        {
+            error = null;
+            if (src == null || !LilToonAdapter.IsStockLilToonShader(src.shader))
+            {
+                return null;
+            }
+
+            string requiredProp = MeshScramblePass.GetRequiredPropertyName(mode);
+            Shader target = LilToonAdapter.TryResolveCompanionShader(src.shader, mode, allowGenerate: false);
+            if (target == null && !Application.isPlaying && !BuildPipeline.isBuildingPlayer)
+            {
+                target = LilToonAdapter.TryResolveCompanionShader(src.shader, mode, allowGenerate: true);
+            }
+            if (target == null)
+            {
+                error = $"未找到 '{src.shader.name}' 对应的附带着色器，请先点「生成 / 刷新 lilToon 附带着色器」。";
+                return null;
+            }
+            if (target.FindPropertyIndex(requiredProp) < 0)
+            {
+                error = $"附带着色器缺少属性 '{requiredProp}'：{LilToonAdapter.DescribeShaderDiagnostics(target, requiredProp)}";
+                return null;
+            }
+
+            OasMaterialMap map = LoadMap(mode);
+            OasMaterialMap.Entry entry = map.Find(src);
+            if (entry != null && entry.generated != null && entry.generated.shader == target && !regenerate)
+            {
+                return entry.generated;
+            }
+
+            Material gen = entry != null ? entry.generated : null;
+            if (gen == null)
+            {
+                string dir = $"{RootDir}/{LilToonAdapter.GetModeFolder(mode)}";
+                EnsureFolder(dir);
+                string path = AssetDatabase.GenerateUniqueAssetPath($"{dir}/{Sanitize(src.name)}_OAS.mat");
+                gen = new Material(target);
+                gen.CopyPropertiesFromMaterial(src);
+                gen.name = Path.GetFileNameWithoutExtension(path);
+                AssetDatabase.CreateAsset(gen, path);
+            }
+            else
+            {
+                if (gen.shader != target)
+                {
+                    gen.shader = target;
+                }
+                gen.CopyPropertiesFromMaterial(src);
+            }
+            gen.renderQueue = src.renderQueue;
+
+            if (!gen.HasProperty(requiredProp))
+            {
+                error = $"生成材质 '{gen.name}' 仍缺少属性 '{requiredProp}'：{LilToonAdapter.DescribeShaderDiagnostics(target, requiredProp)}";
+                return null;
+            }
+
+            if (entry == null)
+            {
+                entry = new OasMaterialMap.Entry { source = src };
+                map.entries.Add(entry);
+            }
+            entry.generated = gen;
+            EditorUtility.SetDirty(gen);
+            EditorUtility.SetDirty(map);
+            return gen;
+        }
+
+        /// <summary>Generates OAS materials for every stock lilToon material found on the avatar.</summary>
+        public static int GenerateForAvatar(GameObject root, ShieldMode mode, bool regenerate)
+        {
+            if (root == null)
+            {
+                return 0;
+            }
+            var seen = new HashSet<Material>();
+            int ok = 0;
+            int failed = 0;
+            foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+            {
+                var mats = r.sharedMaterials;
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    Material m = mats[i];
+                    if (m == null || !seen.Add(m) || !LilToonAdapter.IsStockLilToonShader(m.shader))
+                    {
+                        continue;
+                    }
+                    Material gen = GetOrCreate(m, mode, regenerate, out string err);
+                    if (gen != null)
+                    {
+                        ok++;
+                    }
+                    else
+                    {
+                        failed++;
+                        Debug.LogError($"[OpenAvatarShield] 材质 '{m.name}' 生成失败：{err}");
+                    }
+                }
+            }
+            AssetDatabase.SaveAssets();
+            Debug.Log($"[OpenAvatarShield] 已为 '{root.name}' 生成加密材质：成功 {ok}，失败 {failed}（目录 {RootDir}/{LilToonAdapter.GetModeFolder(mode)}）。");
+            return ok;
+        }
+    }
+}

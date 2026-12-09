@@ -123,6 +123,18 @@ namespace OpenAvatarShield.Editor.Inspector
                 }
                 EditorGUILayout.EndHorizontal();
 
+                EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
+                EditorGUILayout.LabelField("先生成真实加密材质 (.mat)，构建时直接替换原材质", EditorStyles.miniLabel);
+                if (GUILayout.Button("为此模型生成加密材质", GUILayout.Width(210)))
+                {
+                    if (!LilToonAdapter.HasGeneratedCompanionShader(mode))
+                    {
+                        LilToonAdapter.EnsureCompanionShadersGenerated(mode, forceRegenerate: true);
+                    }
+                    OasMaterialLibrary.GenerateForAvatar(config.gameObject, mode, regenerate: true);
+                }
+                EditorGUILayout.EndHorizontal();
+
                 if (config.options.autoAdaptLilToon && lilToonMaterialCount > 0 && !hasLilCompanion)
                 {
                     string health = LilToonAdapter.GetCompanionHealthSummary(mode);

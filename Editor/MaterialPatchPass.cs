@@ -65,6 +65,7 @@ namespace OpenAvatarShield.Editor
                     if (!state.ClonedMaterials.TryGetValue(src, out Material clone))
                     {
                         Shader targetShader = src.shader;
+                        Material template = null;
                         if (!src.HasProperty(requiredProp))
                         {
                             if (state.Options.autoAdaptLilToon && LilToonAdapter.IsStockLilToonShader(src.shader))
@@ -78,7 +79,16 @@ namespace OpenAvatarShield.Editor
                                         "请先退出运行模式，在 AvatarShieldConfig 上点击「生成 / 刷新 lilToon 附带着色器」，确认 Console 打印「编译错误=0, 缺属性=0」后再进入 Play Mode！");
                                 }
 
-                                Shader lilCompanion = LilToonAdapter.TryResolveCompanionShader(src.shader, state.Mode, allowGenerate: false);
+                                // Preferred: pre-generated OAS material asset (auto-created on demand if missing).
+                                template = OasMaterialLibrary.GetOrCreate(src, state.Mode, false, out string genErr);
+                                if (template == null && !string.IsNullOrEmpty(genErr))
+                                {
+                                    Debug.LogError($"[OpenAvatarShield] 材质 '{src.name}' 的加密材质不可用：{genErr}");
+                                }
+
+                                Shader lilCompanion = template != null
+                                    ? template.shader
+                                    : LilToonAdapter.TryResolveCompanionShader(src.shader, state.Mode, allowGenerate: false);
                                 if (lilCompanion != null)
                                 {
                                     targetShader = lilCompanion;
@@ -98,7 +108,7 @@ namespace OpenAvatarShield.Editor
 
                         // Construct a standalone non-variant Material directly from targetShader and copy all
                         // resolved (inherited + overridden) properties from src — never mutates shader on a Variant!
-                        clone = new Material(targetShader);
+                        clone = template != null ? new Material(template) : new Material(targetShader);
                         bool hasPropBeforeCopy = clone.HasProperty(requiredProp);
                         clone.CopyPropertiesFromMaterial(src);
                         clone.name = src.name + "_OAS";

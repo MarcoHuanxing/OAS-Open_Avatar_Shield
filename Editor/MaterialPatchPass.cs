@@ -110,7 +110,15 @@ namespace OpenAvatarShield.Editor
                         // resolved (inherited + overridden) properties from src — never mutates shader on a Variant!
                         clone = template != null ? new Material(template) : new Material(targetShader);
                         bool hasPropBeforeCopy = clone.HasProperty(requiredProp);
-                        clone.CopyPropertiesFromMaterial(src);
+                        if (targetShader != src.shader)
+                        {
+                            // NOT CopyPropertiesFromMaterial: it overwrites the property sheet and drops _Oas* props.
+                            OasMaterialLibrary.CopyCommonProperties(clone, src);
+                        }
+                        else
+                        {
+                            clone.CopyPropertiesFromMaterial(src);
+                        }
                         clone.name = src.name + "_OAS";
                         clone.renderQueue = src.renderQueue;
                         clone.enableInstancing = src.enableInstancing;

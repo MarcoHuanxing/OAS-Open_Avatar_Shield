@@ -79,6 +79,53 @@ namespace OpenAvatarShield.Editor
         }
 
         /// <summary>
+        /// Copies every property that exists in BOTH shaders from src to dst, WITHOUT replacing dst's property sheet.
+        /// (Material.CopyPropertiesFromMaterial overwrites the saved-property table with src's, which drops the
+        /// companion-only properties such as _OasSaltLo and makes HasProperty() return false.)
+        /// </summary>
+        public static void CopyCommonProperties(Material dst, Material src)
+        {
+            Shader ss = src.shader;
+            int n = ss.GetPropertyCount();
+            for (int i = 0; i < n; i++)
+            {
+                string name = ss.GetPropertyName(i);
+                if (!dst.HasProperty(name))
+                {
+                    continue;
+                }
+                switch (ss.GetPropertyType(i))
+                {
+                    case UnityEngine.Rendering.ShaderPropertyType.Color:
+                        dst.SetColor(name, src.GetColor(name));
+                        break;
+                    case UnityEngine.Rendering.ShaderPropertyType.Vector:
+                        dst.SetVector(name, src.GetVector(name));
+                        break;
+                    case UnityEngine.Rendering.ShaderPropertyType.Float:
+                    case UnityEngine.Rendering.ShaderPropertyType.Range:
+                        dst.SetFloat(name, src.GetFloat(name));
+                        break;
+#if UNITY_2021_1_OR_NEWER
+                    case UnityEngine.Rendering.ShaderPropertyType.Int:
+                        dst.SetInteger(name, src.GetInteger(name));
+                        break;
+#endif
+                    case UnityEngine.Rendering.ShaderPropertyType.Texture:
+                        dst.SetTexture(name, src.GetTexture(name));
+                        dst.SetTextureOffset(name, src.GetTextureOffset(name));
+                        dst.SetTextureScale(name, src.GetTextureScale(name));
+                        break;
+                }
+            }
+            dst.shaderKeywords = src.shaderKeywords;
+            dst.renderQueue = src.renderQueue;
+            dst.enableInstancing = src.enableInstancing;
+            dst.doubleSidedGI = src.doubleSidedGI;
+            dst.globalIlluminationFlags = src.globalIlluminationFlags;
+        }
+
+        /// <summary>
         /// Returns the generated OAS material for a stock lilToon source material (creating/updating it if needed),
         /// or null (with error set when something is wrong) if the source is not a stock lilToon material.
         /// </summary>
@@ -121,7 +168,7 @@ namespace OpenAvatarShield.Editor
                 EnsureFolder(dir);
                 string path = AssetDatabase.GenerateUniqueAssetPath($"{dir}/{Sanitize(src.name)}_OAS.mat");
                 gen = new Material(target);
-                gen.CopyPropertiesFromMaterial(src);
+                CopyCommonProperties(gen, src);
                 gen.name = Path.GetFileNameWithoutExtension(path);
                 AssetDatabase.CreateAsset(gen, path);
             }
@@ -131,7 +178,7 @@ namespace OpenAvatarShield.Editor
                 {
                     gen.shader = target;
                 }
-                gen.CopyPropertiesFromMaterial(src);
+                CopyCommonProperties(gen, src);
             }
             gen.renderQueue = src.renderQueue;
 

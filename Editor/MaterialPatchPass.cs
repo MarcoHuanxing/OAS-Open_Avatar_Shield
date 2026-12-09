@@ -109,6 +109,11 @@ namespace OpenAvatarShield.Editor
                         // Construct a standalone non-variant Material directly from targetShader and copy all
                         // resolved (inherited + overridden) properties from src — never mutates shader on a Variant!
                         clone = template != null ? new Material(template) : new Material(targetShader);
+                        if (template != null && !EditorUtility.IsPersistent(template))
+                        {
+                            UnityEngine.Object.DestroyImmediate(template);
+                            template = null;
+                        }
                         bool hasPropBeforeCopy = clone.HasProperty(requiredProp);
                         if (targetShader != src.shader)
                         {

@@ -94,6 +94,11 @@ namespace OpenAvatarShield.Editor
                 {
                     continue;
                 }
+                int di = dst.shader.FindPropertyIndex(name);
+                if (di < 0 || dst.shader.GetPropertyType(di) != ss.GetPropertyType(i))
+                {
+                    continue;
+                }
                 switch (ss.GetPropertyType(i))
                 {
                     case UnityEngine.Rendering.ShaderPropertyType.Color:
@@ -129,11 +134,11 @@ namespace OpenAvatarShield.Editor
         /// Returns the generated OAS material for a stock lilToon source material (creating/updating it if needed),
         /// or null (with error set when something is wrong) if the source is not a stock lilToon material.
         /// </summary>
-        public static Material GetOrCreate(Material src, ShieldMode mode, bool regenerate, out string error)
+        public static Material GetOrCreate(Material src, ShieldMode mode, bool regenerate, out string error, bool persist = false)
         {
             try
             {
-                return GetOrCreateInner(src, mode, regenerate, out error);
+                return GetOrCreateInner(src, mode, regenerate, persist, out error);
             }
             catch (Exception e)
             {
@@ -142,7 +147,21 @@ namespace OpenAvatarShield.Editor
             }
         }
 
-        private static Material GetOrCreateInner(Material src, ShieldMode mode, bool regenerate, out string error)
+        private static void Dirty(UnityEngine.Object o)
+        {
+            if (o != null && EditorUtility.IsPersistent(o))
+            {
+                EditorUtility.SetDirty(o);
+            }
+        }
+
+        /// <summary>
+        /// persist=false (NDMF build / ApplyOnPlay): NEVER writes to AssetDatabase. Reuses an already persisted
+        /// generated material if one exists, otherwise returns a transient in-memory material (caller destroys it
+        /// if !EditorUtility.IsPersistent).
+        /// persist=true (Inspector button, Edit Mode only): creates/updates .mat assets and the map asset.
+        /// </summary>
+        private static Material GetOrCreateInner(Material src, ShieldMode mode, bool regenerate, bool persist, out string error)
         {
             error = null;
             if (src == null || !LilToonAdapter.IsStockLilToonShader(src.shader))
@@ -152,7 +171,7 @@ namespace OpenAvatarShield.Editor
 
             string requiredProp = MeshScramblePass.GetRequiredPropertyName(mode);
             Shader target = LilToonAdapter.TryResolveCompanionShader(src.shader, mode, allowGenerate: false);
-            if (target == null && !Application.isPlaying && !BuildPipeline.isBuildingPlayer)
+            if (target == null && persist && !Application.isPlaying && !BuildPipeline.isBuildingPlayer)
             {
                 target = LilToonAdapter.TryResolveCompanionShader(src.shader, mode, allowGenerate: true);
             }
@@ -167,8 +186,31 @@ namespace OpenAvatarShield.Editor
                 return null;
             }
 
+            if (!persist)
+            {
+                // Read-only lookup of a previously generated asset (no AssetDatabase writes).
+                var roMap = AssetDatabase.LoadAssetAtPath<OasMaterialMap>(MapPath(mode));
+                OasMaterialMap.Entry roEntry = roMap != null ? roMap.Find(src) : null;
+                if (roEntry != null && roEntry.generated != null && roEntry.generated.shader == target &&
+                    roEntry.generated.HasProperty(requiredProp))
+                {
+                    return roEntry.generated;
+                }
+
+                var transient = new Material(target);
+                CopyCommonProperties(transient, src);
+                transient.name = src.name + "_OAS";
+                if (!transient.HasProperty(requiredProp))
+                {
+                    UnityEngine.Object.DestroyImmediate(transient);
+                    error = $"新建材质仍缺少属性 '{requiredProp}'：{LilToonAdapter.DescribeShaderDiagnostics(target, requiredProp)}";
+                    return null;
+                }
+                return transient;
+            }
+
             OasMaterialMap map = LoadMap(mode);
-            OasMaterialMap.Entry entry = map.Find(src);
+            OasMaterialMap.Entry entry = map != null ? map.Find(src) : null;
             if (entry != null && entry.generated != null && entry.generated.shader == target && !regenerate)
             {
                 return entry.generated;
@@ -184,6 +226,12 @@ namespace OpenAvatarShield.Editor
                 CopyCommonProperties(gen, src);
                 gen.name = Path.GetFileNameWithoutExtension(path);
                 AssetDatabase.CreateAsset(gen, path);
+                // CreateAsset may reload/unload objects: re-acquire the persistent instance.
+                Material reloaded = AssetDatabase.LoadAssetAtPath<Material>(path);
+                if (reloaded != null)
+                {
+                    gen = reloaded;
+                }
             }
             else
             {
@@ -195,20 +243,28 @@ namespace OpenAvatarShield.Editor
             }
             gen.renderQueue = src.renderQueue;
 
-            if (!gen.HasProperty(requiredProp))
+            if (gen == null || !gen.HasProperty(requiredProp))
             {
-                error = $"生成材质 '{gen.name}' 仍缺少属性 '{requiredProp}'：{LilToonAdapter.DescribeShaderDiagnostics(target, requiredProp)}";
+                error = $"生成材质 '{(gen != null ? gen.name : "null")}' 仍缺少属性 '{requiredProp}'：{LilToonAdapter.DescribeShaderDiagnostics(target, requiredProp)}";
                 return null;
             }
 
+            // Re-fetch the map AFTER asset creation (the earlier instance may have been unloaded => fake-null).
+            map = LoadMap(mode);
+            if (map == null)
+            {
+                error = "无法加载或创建材质映射资产 " + MapPath(mode);
+                return gen;
+            }
+            entry = map.Find(src);
             if (entry == null)
             {
                 entry = new OasMaterialMap.Entry { source = src };
                 map.entries.Add(entry);
             }
             entry.generated = gen;
-            EditorUtility.SetDirty(gen);
-            EditorUtility.SetDirty(map);
+            Dirty(gen);
+            Dirty(map);
             return gen;
         }
 
@@ -232,7 +288,7 @@ namespace OpenAvatarShield.Editor
                     {
                         continue;
                     }
-                    Material gen = GetOrCreate(m, mode, regenerate, out string err);
+                    Material gen = GetOrCreate(m, mode, regenerate, out string err, persist: true);
                     if (gen != null)
                     {
                         ok++;

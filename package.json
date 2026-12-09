@@ -1,8 +1,8 @@
 {
   "name": "dev.open-avatar-shield.vrc",
-  "version": "0.1.0",
-  "displayName": "OpenAvatarShield (Lightweight NDMF Shader Obfuscator)",
-  "description": "Zero-CRT, non-destructive NDMF TBN local-space mesh vertex obfuscator with a build-time blueprint-bound 256-entry shuffled mapping table LUT, reusable HLSL decryption header, standalone Built-in RP Toon shader, and an 8-bit synced Int FX key driver (8/256 bits).",
+  "version": "0.2.0-dev",
+  "displayName": "OpenAvatarShield (NDMF Dual-Symmetric OSC & Shader Obfuscator)",
+  "description": "Zero-CRT, non-destructive NDMF TBN mesh obfuscator supporting both 56-bit Dual-Symmetric OSC XTEA (zero-LUT, runtime /avatar/change blueprint verification, 1-state FX) and v0.1 Offline LUT modes.",
   "unity": "2022.3",
   "license": "MIT",
   "keywords": [
@@ -10,8 +10,9 @@
     "ndmf",
     "avatar",
     "shader",
-    "obfuscator",
-    "mesh"
+    "osc",
+    "xtea",
+    "obfuscator"
   ],
   "author": {
     "name": "OpenAvatarShield Contributors"

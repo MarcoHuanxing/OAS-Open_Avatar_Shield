@@ -1,29 +1,41 @@
 using nadena.dev.ndmf;
+using OpenAvatarShield.Runtime;
 using UnityEngine;
 
 namespace OpenAvatarShield.Editor
 {
     /// <summary>
-    /// Clones materials on protected renderers and binds _OasPermLUT, _OasKey=0 (locked default),
-    /// and _OasAmplitudeScale=1.0 without mutating original project materials.
+    /// Clones materials on protected renderers and binds mode-specific shader properties
+    /// (locked at 0 by default) without mutating original project materials.
     /// </summary>
     internal sealed class MaterialPatchPass : Pass<MaterialPatchPass>
     {
-        private const string FallbackShaderName = "OpenAvatarShield/Toon";
+        private const string FallbackOfflineShaderName = "OpenAvatarShield/Toon";
+        private const string FallbackOscShaderName = "OpenAvatarShield/Toon (OSC XTEA)";
 
-        public override string DisplayName => "OpenAvatarShield: Bind Shuffled LUT & Lock Materials";
+        public override string DisplayName => "OpenAvatarShield: Bind Shader Parameters & Lock Materials";
 
         protected override void Execute(BuildContext context)
         {
             var state = context.GetState<ShieldBuildContext>();
-            if (!state.Enabled || state.ProtectedRenderers.Count == 0 || state.LutTexture == null)
+            if (!state.Enabled || state.ProtectedRenderers.Count == 0)
+            {
+                return;
+            }
+            if (state.Mode == ShieldMode.OfflineLut && state.LutTexture == null)
             {
                 return;
             }
 
+            string fallbackName = state.Mode == ShieldMode.OscDualSymmetric
+                ? FallbackOscShaderName
+                : FallbackOfflineShaderName;
+
             Shader fallbackShader = state.Options.autoSwapUnsupportedShaders
-                ? Shader.Find(FallbackShaderName)
+                ? Shader.Find(fallbackName)
                 : null;
+
+            string requiredProp = MeshScramblePass.GetRequiredPropertyName(state.Mode);
 
             foreach (var renderer in state.ProtectedRenderers)
             {
@@ -53,20 +65,43 @@ namespace OpenAvatarShield.Editor
                         clone = Object.Instantiate(src);
                         clone.name = src.name + "_OAS";
 
-                        if (!clone.HasProperty(MeshScramblePass.LutPropertyName) && fallbackShader != null)
+                        if (!clone.HasProperty(requiredProp) && fallbackShader != null)
                         {
                             clone.shader = fallbackShader;
                         }
 
-                        if (clone.HasProperty(MeshScramblePass.LutPropertyName))
+                        if (state.Mode == ShieldMode.OscDualSymmetric)
                         {
-                            clone.SetTexture(MeshScramblePass.LutPropertyName, state.LutTexture);
+                            if (clone.HasProperty(MeshScramblePass.OscSaltLoPropertyName))
+                            {
+                                clone.SetFloat(MeshScramblePass.OscSaltLoPropertyName, state.OscSaltLo);
+                            }
+                            if (clone.HasProperty(MeshScramblePass.OscSaltHiPropertyName))
+                            {
+                                clone.SetFloat(MeshScramblePass.OscSaltHiPropertyName, state.OscSaltHi);
+                            }
+                            for (int b = 0; b < 8; b++)
+                            {
+                                string keyProp = MeshScramblePass.KeyPropertyName + b;
+                                if (clone.HasProperty(keyProp))
+                                {
+                                    // Always locked (0) in material; unlocked at runtime via OSC!
+                                    clone.SetFloat(keyProp, 0f);
+                                }
+                            }
                         }
-                        if (clone.HasProperty(MeshScramblePass.KeyPropertyName))
+                        else
                         {
-                            // Locked by default (0); unlocked at runtime by the 8-bit FX Animator layer.
-                            clone.SetFloat(MeshScramblePass.KeyPropertyName, 0f);
+                            if (clone.HasProperty(MeshScramblePass.LutPropertyName))
+                            {
+                                clone.SetTexture(MeshScramblePass.LutPropertyName, state.LutTexture);
+                            }
+                            if (clone.HasProperty(MeshScramblePass.KeyPropertyName))
+                            {
+                                clone.SetFloat(MeshScramblePass.KeyPropertyName, 0f);
+                            }
                         }
+
                         if (clone.HasProperty(MeshScramblePass.AmpScalePropertyName))
                         {
                             clone.SetFloat(MeshScramblePass.AmpScalePropertyName, 1.0f);

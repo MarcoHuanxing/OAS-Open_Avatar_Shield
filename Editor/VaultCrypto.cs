@@ -1,0 +1,272 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using UnityEngine;
+
+namespace OpenAvatarShield.Editor
+{
+    /// <summary>
+    /// Outer Symmetric Authenticated Key Vault (PBKDF2-HMAC-SHA256 + HMAC-SHA256-CTR + Encrypt-then-MAC).
+    /// Bit-exact with Companion/oas_osc_companion.py (zero third-party packages).
+    /// Refuses to write inside Unity Assets/ so the vault can NEVER be bundled into a .vrca!
+    /// </summary>
+    internal static class VaultCrypto
+    {
+        public const int Pbkdf2Iterations = 200000;
+        public const string CipherSuiteId = "PBKDF2-HMAC-SHA256+HMAC-SHA256-CTR+EtM";
+
+        private sealed class VaultEntryRecord
+        {
+            public string SaltB64;
+            public string NonceB64;
+            public string CiphertextB64;
+            public string MacB64;
+            public string ParamPrefix;
+            public string UpdatedUtc;
+        }
+
+        public static string ResolveSafeVaultPath(string configuredPath)
+        {
+            string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+            string raw = string.IsNullOrWhiteSpace(configuredPath)
+                ? "OpenAvatarShieldVault/vault.oas.json"
+                : configuredPath.Trim();
+
+            string fullPath = Path.IsPathRooted(raw)
+                ? Path.GetFullPath(raw)
+                : Path.GetFullPath(Path.Combine(projectRoot, raw));
+
+            string assetsPath = Path.GetFullPath(Application.dataPath)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+
+            if (fullPath.StartsWith(assetsPath, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"[OpenAvatarShield] Refusing to write secret vault inside Unity Assets/ ('{fullPath}'). " +
+                    "Move vaultFilePath outside Assets/ (e.g. 'OpenAvatarShieldVault/vault.oas.json') so Unity can never pack it into .vrca.");
+            }
+
+            return fullPath;
+        }
+
+        public static void SaveOrUpdateVaultEntry(
+            string vaultAbsPath,
+            string passphrase,
+            string blueprintId,
+            byte[] limbs,
+            string paramPrefix)
+        {
+            if (string.IsNullOrEmpty(passphrase))
+            {
+                throw new InvalidOperationException(
+                    "[OpenAvatarShield] Vault passphrase is empty. Set a vault passphrase in the OpenAvatarShield Inspector before building in OscDualSymmetric mode.");
+            }
+
+            if (limbs == null || limbs.Length != 8)
+            {
+                throw new ArgumentException("limbs must contain exactly 8 7-bit values.");
+            }
+
+            string bp = (blueprintId ?? string.Empty).Trim();
+            string prefix = (paramPrefix ?? "OAS_K_").Trim();
+
+            byte[] salt = new byte[16];
+            byte[] nonce = new byte[16];
+            using (var rng = RandomNumberGenerator.Create())
+            {
+                rng.GetBytes(salt);
+                rng.GetBytes(nonce);
+            }
+
+            byte[] masterKey = DeriveMasterKey(passphrase, salt, Pbkdf2Iterations);
+            byte[] encKey = new byte[32];
+            byte[] macKey = new byte[32];
+            Buffer.BlockCopy(masterKey, 0, encKey, 0, 32);
+            Buffer.BlockCopy(masterKey, 32, macKey, 0, 32);
+
+            string plaintextJson = BuildPlaintextJson(bp, limbs, prefix);
+            byte[] plaintextBytes = Encoding.UTF8.GetBytes(plaintextJson);
+            byte[] ciphertext = HmacSha256CtrXor(encKey, nonce, plaintextBytes);
+            byte[] mac = ComputeEntryMac(macKey, bp, prefix, salt, nonce, ciphertext);
+
+            var entries = LoadExistingEntries(vaultAbsPath);
+            entries[bp] = new VaultEntryRecord
+            {
+                SaltB64 = Convert.ToBase64String(salt),
+                NonceB64 = Convert.ToBase64String(nonce),
+                CiphertextB64 = Convert.ToBase64String(ciphertext),
+                MacB64 = Convert.ToBase64String(mac),
+                ParamPrefix = prefix,
+                UpdatedUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+            };
+
+            string dir = Path.GetDirectoryName(vaultAbsPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            File.WriteAllText(vaultAbsPath, SerializeVaultJson(entries), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        }
+
+        private static byte[] DeriveMasterKey(string passphrase, byte[] salt, int iterations)
+        {
+            byte[] passBytes = Encoding.UTF8.GetBytes(passphrase);
+            using (var kdf = new Rfc2898DeriveBytes(passBytes, salt, iterations, HashAlgorithmName.SHA256))
+            {
+                return kdf.GetBytes(64);
+            }
+        }
+
+        private static byte[] HmacSha256CtrXor(byte[] encKey, byte[] nonce16, byte[] input)
+        {
+            var output = new byte[input.Length];
+            var blockInput = new byte[20];
+            Buffer.BlockCopy(nonce16, 0, blockInput, 0, 16);
+
+            using (var hmac = new HMACSHA256(encKey))
+            {
+                uint ctr = 0;
+                int offset = 0;
+                while (offset < input.Length)
+                {
+                    blockInput[16] = (byte)((ctr >> 24) & 0xFF);
+                    blockInput[17] = (byte)((ctr >> 16) & 0xFF);
+                    blockInput[18] = (byte)((ctr >> 8) & 0xFF);
+                    blockInput[19] = (byte)(ctr & 0xFF);
+
+                    byte[] ks = hmac.ComputeHash(blockInput);
+                    int chunk = Math.Min(ks.Length, input.Length - offset);
+                    for (int i = 0; i < chunk; i++)
+                    {
+                        output[offset + i] = (byte)(input[offset + i] ^ ks[i]);
+                    }
+                    offset += chunk;
+                    ctr++;
+                }
+            }
+            return output;
+        }
+
+        private static byte[] ComputeEntryMac(
+            byte[] macKey,
+            string blueprintId,
+            string paramPrefix,
+            byte[] salt,
+            byte[] nonce,
+            byte[] ciphertext)
+        {
+            byte[] aad = Encoding.UTF8.GetBytes("OAS_VAULT_V1|" + blueprintId + "|" + paramPrefix);
+            byte[] payload = new byte[aad.Length + salt.Length + nonce.Length + ciphertext.Length];
+            int p = 0;
+            Buffer.BlockCopy(aad, 0, payload, p, aad.Length); p += aad.Length;
+            Buffer.BlockCopy(salt, 0, payload, p, salt.Length); p += salt.Length;
+            Buffer.BlockCopy(nonce, 0, payload, p, nonce.Length); p += nonce.Length;
+            Buffer.BlockCopy(ciphertext, 0, payload, p, ciphertext.Length);
+
+            using (var hmac = new HMACSHA256(macKey))
+            {
+                return hmac.ComputeHash(payload);
+            }
+        }
+
+        private static string BuildPlaintextJson(string blueprintId, byte[] limbs, string paramPrefix)
+        {
+            var sb = new StringBuilder(128);
+            sb.Append("{\"blueprint_id\":\"").Append(EscapeJson(blueprintId));
+            sb.Append("\",\"limbs\":[");
+            for (int i = 0; i < limbs.Length; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append(limbs[i]);
+            }
+            sb.Append("],\"param_prefix\":\"").Append(EscapeJson(paramPrefix)).Append("\"}");
+            return sb.ToString();
+        }
+
+        private static Dictionary<string, VaultEntryRecord> LoadExistingEntries(string vaultAbsPath)
+        {
+            var map = new Dictionary<string, VaultEntryRecord>(StringComparer.Ordinal);
+            if (!File.Exists(vaultAbsPath))
+            {
+                return map;
+            }
+
+            string text = File.ReadAllText(vaultAbsPath, Encoding.UTF8);
+            // Parse entries block produced by SerializeVaultJson / oas_osc_companion.py
+            var entryRegex = new Regex(
+                "\"(?<bp>(?:\\\\.|[^\"\\\\])*)\"\\s*:\\s*\\{(?<body>[^{}]*)\\}",
+                RegexOptions.Singleline);
+            foreach (Match m in entryRegex.Matches(text))
+            {
+                string body = m.Groups["body"].Value;
+                if (!body.Contains("\"ciphertext_b64\""))
+                {
+                    continue;
+                }
+                string bp = UnescapeJson(m.Groups["bp"].Value);
+                map[bp] = new VaultEntryRecord
+                {
+                    SaltB64 = ExtractJsonString(body, "salt_b64"),
+                    NonceB64 = ExtractJsonString(body, "nonce_b64"),
+                    CiphertextB64 = ExtractJsonString(body, "ciphertext_b64"),
+                    MacB64 = ExtractJsonString(body, "mac_b64"),
+                    ParamPrefix = ExtractJsonString(body, "param_prefix"),
+                    UpdatedUtc = ExtractJsonString(body, "updated_utc")
+                };
+            }
+            return map;
+        }
+
+        private static string SerializeVaultJson(Dictionary<string, VaultEntryRecord> entries)
+        {
+            var sb = new StringBuilder(512);
+            sb.Append("{\n");
+            sb.Append("  \"version\": 1,\n");
+            sb.Append("  \"cipher\": \"").Append(CipherSuiteId).Append("\",\n");
+            sb.Append("  \"iterations\": ").Append(Pbkdf2Iterations).Append(",\n");
+            sb.Append("  \"entries\": {\n");
+
+            int idx = 0;
+            foreach (var kv in entries)
+            {
+                if (idx > 0) sb.Append(",\n");
+                var e = kv.Value;
+                sb.Append("    \"").Append(EscapeJson(kv.Key)).Append("\": {\n");
+                sb.Append("      \"salt_b64\": \"").Append(EscapeJson(e.SaltB64)).Append("\",\n");
+                sb.Append("      \"nonce_b64\": \"").Append(EscapeJson(e.NonceB64)).Append("\",\n");
+                sb.Append("      \"ciphertext_b64\": \"").Append(EscapeJson(e.CiphertextB64)).Append("\",\n");
+                sb.Append("      \"mac_b64\": \"").Append(EscapeJson(e.MacB64)).Append("\",\n");
+                sb.Append("      \"param_prefix\": \"").Append(EscapeJson(e.ParamPrefix)).Append("\",\n");
+                sb.Append("      \"updated_utc\": \"").Append(EscapeJson(e.UpdatedUtc)).Append("\"\n");
+                sb.Append("    }");
+                idx++;
+            }
+
+            sb.Append("\n  }\n}\n");
+            return sb.ToString();
+        }
+
+        private static string ExtractJsonString(string body, string key)
+        {
+            var m = Regex.Match(body, "\"" + Regex.Escape(key) + "\"\\s*:\\s*\"(?<v>(?:\\\\.|[^\"\\\\])*)\"");
+            return m.Success ? UnescapeJson(m.Groups["v"].Value) : string.Empty;
+        }
+
+        private static string EscapeJson(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return string.Empty;
+            return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "\\r");
+        }
+
+        private static string UnescapeJson(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return string.Empty;
+            return s.Replace("\\\"", "\"").Replace("\\n", "\n").Replace("\\r", "\r").Replace("\\\\", "\\");
+        }
+    }
+}

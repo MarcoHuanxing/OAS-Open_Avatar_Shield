@@ -7,26 +7,35 @@ namespace OpenAvatarShield.Editor
 {
     /// <summary>
     /// Clones meshes on compatible renderers and applies LBS-safe TBN local-space vertex scrambling
-    /// using the blueprint-bound 256-entry shuffled mapping table LUT.
+    /// for either OscDualSymmetric (XTEA-64/128, 0 LUT) or OfflineLut (256-entry shuffled LUT) mode.
     /// </summary>
     internal sealed class MeshScramblePass : Pass<MeshScramblePass>
     {
         public const string LutPropertyName = "_OasPermLUT";
         public const string KeyPropertyName = "_OasKey";
         public const string AmpScalePropertyName = "_OasAmplitudeScale";
+        public const string OscSaltLoPropertyName = "_OasSaltLo";
+        public const string OscSaltHiPropertyName = "_OasSaltHi";
 
         public override string DisplayName => "OpenAvatarShield: TBN Mesh Vertex Scramble";
 
         protected override void Execute(BuildContext context)
         {
             var state = context.GetState<ShieldBuildContext>();
-            if (!state.Enabled || state.Options == null || state.Secrets == null)
+            if (!state.Enabled || state.Options == null)
+            {
+                return;
+            }
+            if (state.Mode == ShieldMode.OfflineLut && state.Secrets == null)
+            {
+                return;
+            }
+            if (state.Mode == ShieldMode.OscDualSymmetric && state.OscKeyLimbs == null)
             {
                 return;
             }
 
             var options = state.Options;
-            var secrets = state.Secrets;
             int uvChannel = Mathf.Clamp(options.metadataUvChannel, 2, 7);
 
             // 1. SkinnedMeshRenderers
@@ -38,12 +47,13 @@ namespace OpenAvatarShield.Editor
                     continue;
                 }
 
-                if (!IsRendererSupported(smr, options.autoSwapUnsupportedShaders))
+                if (!IsRendererSupported(smr, state.Mode, options.autoSwapUnsupportedShaders))
                 {
                     state.SkippedRendererCount++;
+                    string requiredProp = GetRequiredPropertyName(state.Mode);
                     Debug.LogWarning(
-                        $"[OpenAvatarShield] Skipping SkinnedMeshRenderer '{smr.name}': none of its materials declare '{LutPropertyName}'. " +
-                        "Include OpenAvatarShield.hlsl in your shader or enable 'autoSwapUnsupportedShaders'.");
+                        $"[OpenAvatarShield] Skipping SkinnedMeshRenderer '{smr.name}': none of its materials declare '{requiredProp}'. " +
+                        "Include the matching OpenAvatarShield HLSL header or enable 'autoSwapUnsupportedShaders'.");
                     continue;
                 }
 
@@ -51,8 +61,7 @@ namespace OpenAvatarShield.Editor
                     smr.sharedMesh,
                     isSkinned: true,
                     meshKey: smr.name + "|" + smr.sharedMesh.name,
-                    options: options,
-                    secrets: secrets,
+                    state: state,
                     uvChannel: uvChannel,
                     out int displacedCount);
 
@@ -80,11 +89,12 @@ namespace OpenAvatarShield.Editor
                         continue;
                     }
 
-                    if (!IsRendererSupported(mr, options.autoSwapUnsupportedShaders))
+                    if (!IsRendererSupported(mr, state.Mode, options.autoSwapUnsupportedShaders))
                     {
                         state.SkippedRendererCount++;
+                        string requiredProp = GetRequiredPropertyName(state.Mode);
                         Debug.LogWarning(
-                            $"[OpenAvatarShield] Skipping MeshRenderer '{mr.name}': none of its materials declare '{LutPropertyName}'.");
+                            $"[OpenAvatarShield] Skipping MeshRenderer '{mr.name}': none of its materials declare '{requiredProp}'.");
                         continue;
                     }
 
@@ -92,8 +102,7 @@ namespace OpenAvatarShield.Editor
                         mf.sharedMesh,
                         isSkinned: false,
                         meshKey: mr.name + "|" + mf.sharedMesh.name,
-                        options: options,
-                        secrets: secrets,
+                        state: state,
                         uvChannel: uvChannel,
                         out int displacedCount);
 
@@ -105,7 +114,12 @@ namespace OpenAvatarShield.Editor
             }
         }
 
-        internal static bool IsRendererSupported(Renderer renderer, bool autoSwapUnsupported)
+        internal static string GetRequiredPropertyName(ShieldMode mode)
+        {
+            return mode == ShieldMode.OscDualSymmetric ? OscSaltLoPropertyName : LutPropertyName;
+        }
+
+        internal static bool IsRendererSupported(Renderer renderer, ShieldMode mode, bool autoSwapUnsupported)
         {
             if (autoSwapUnsupported)
             {
@@ -118,9 +132,10 @@ namespace OpenAvatarShield.Editor
                 return false;
             }
 
+            string requiredProp = GetRequiredPropertyName(mode);
             for (int i = 0; i < mats.Length; i++)
             {
-                if (mats[i] != null && mats[i].HasProperty(LutPropertyName))
+                if (mats[i] != null && mats[i].HasProperty(requiredProp))
                 {
                     return true;
                 }
@@ -132,8 +147,7 @@ namespace OpenAvatarShield.Editor
             Mesh srcMesh,
             bool isSkinned,
             string meshKey,
-            ShieldOptions options,
-            ShieldSecrets secrets,
+            ShieldBuildContext state,
             int uvChannel,
             out int displacedCount)
         {
@@ -164,16 +178,10 @@ namespace OpenAvatarShield.Editor
 
             BoneWeight[] boneWeights = isSkinned ? mesh.boneWeights : null;
             bool hasWeights = boneWeights != null && boneWeights.Length == vertCount;
-
-            // Detect vertices whose BlendShapes mutate normals or tangents; keep amp=0 on those
-            // so facial expressions / visemes never suffer TBN basis mismatch.
             bool[] hasBsNormalOrTangentDelta = DetectBlendShapeNormalDeltas(mesh, vertCount);
 
             uint meshSalt = KeyDerivation.Fnv1a32(meshKey);
-            int targetKey = secrets.TargetKey;
-            int[] perm = secrets.Perm;
-            Vector3[] lut = secrets.LutOffsets;
-
+            var options = state.Options;
             var uvMeta = new List<Vector4>(vertCount);
             displacedCount = 0;
 
@@ -209,20 +217,31 @@ namespace OpenAvatarShield.Editor
                     continue;
                 }
 
-                var (s1, s2) = KeyDerivation.ComputeVertexSlots(i, meshSalt, perm);
+                Vector3 delta;
+                if (state.Mode == ShieldMode.OscDualSymmetric)
+                {
+                    var (nonce0, nonce1) = XteaCipher.ComputeVertexNonces(i, meshSalt);
+                    Vector3 raw = XteaCipher.ComputeTbnDisplacement(
+                        nonce0, nonce1, state.XteaK0, state.XteaK1, state.XteaK2, state.XteaK3);
+                    delta = raw * amp;
+                    uvMeta.Add(new Vector4(nonce0, amp, nonce1, 1.0f));
+                }
+                else
+                {
+                    var secrets = state.Secrets;
+                    var (s1, s2) = KeyDerivation.ComputeVertexSlots(i, meshSalt, secrets.Perm);
+                    int idx1 = s1 + secrets.TargetKey;
+                    if (idx1 >= 256) idx1 -= 256;
+                    int idx2 = s2 + (255 - secrets.TargetKey);
+                    if (idx2 >= 256) idx2 -= 256;
 
-                // Exact same wrap arithmetic as OasWrap256() in OpenAvatarShield.hlsl
-                int idx1 = s1 + targetKey;
-                if (idx1 >= 256) idx1 -= 256;
-                int idx2 = s2 + (255 - targetKey);
-                if (idx2 >= 256) idx2 -= 256;
-
-                Vector3 d1 = lut[idx1];
-                Vector3 d2 = lut[idx2];
-                Vector3 delta = ((d1 + d2) * 0.5f) * amp;
+                    Vector3 d1 = secrets.LutOffsets[idx1];
+                    Vector3 d2 = secrets.LutOffsets[idx2];
+                    delta = ((d1 + d2) * 0.5f) * amp;
+                    uvMeta.Add(new Vector4(s1, amp, s2, 1.0f));
+                }
 
                 vertices[i] += N * delta.x + T * delta.y + B * delta.z;
-                uvMeta.Add(new Vector4(s1, amp, s2, 1.0f));
                 displacedCount++;
             }
 

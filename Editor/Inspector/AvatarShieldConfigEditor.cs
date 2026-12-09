@@ -18,10 +18,10 @@ namespace OpenAvatarShield.Editor.Inspector
 
             serializedObject.Update();
 
-            EditorGUILayout.LabelField("OpenAvatarShield (MIT · Zero-CRT NDMF)", EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("OpenAvatarShield v0.2-dev (MIT · Zero-CRT NDMF)", EditorStyles.boldLabel);
 
             string bpId = AvatarShieldPlugin.ResolveBlueprintId(config.gameObject, config.options);
-            var previewSecrets = KeyDerivation.DeriveBuildSecrets(bpId, config.options.customSalt);
+            ShieldMode mode = config.options.mode;
 
             int compatibleCount = 0;
             int totalRenderers = 0;
@@ -31,40 +31,68 @@ namespace OpenAvatarShield.Editor.Inspector
                 if (r is SkinnedMeshRenderer || (config.options.includeStaticMeshRenderers && r is MeshRenderer))
                 {
                     totalRenderers++;
-                    if (MeshScramblePass.IsRendererSupported(r, config.options.autoSwapUnsupportedShaders))
+                    if (MeshScramblePass.IsRendererSupported(r, mode, config.options.autoSwapUnsupportedShaders))
                     {
                         compatibleCount++;
                     }
                 }
             }
 
-            string statusText =
-                $"Blueprint ID (构建期绑定): {bpId}\n" +
-                $"派生 8-bit 密钥 (Preview Key): {previewSecrets.TargetKey} (范围 1..255)\n" +
-                $"同步参数开销 (Sync Budget): {(config.options.injectFxLayer ? "8 / 256 bits (1 Int)" : "0 / 256 bits")}\n" +
-                $"CRT 显存开销: 0 CRTs (仅 1 张 4 KB 256x1 LUT)\n" +
-                $"兼容渲染器 (Compatible Renderers): {compatibleCount} / {totalRenderers}";
+            if (mode == ShieldMode.OscDualSymmetric)
+            {
+                string statusText =
+                    $"当前模式: OscDualSymmetric（双对称加密 · 56-bit OSC 密钥不入包）\n" +
+                    $"Blueprint ID (运行时由 /avatar/change 校验): {bpId}\n" +
+                    $"同步参数开销: {(config.options.injectFxLayer ? "64 / 256 bits (8 Synced Floats, 1 FX 状态, 0 转移)" : "0 / 256 bits")}\n" +
+                    $"CRT / LUT 显存开销: 0 CRTs · 0 LUTs (0 KB 额外显存)\n" +
+                    $"兼容渲染器: {compatibleCount} / {totalRenderers}";
 
-            EditorGUILayout.HelpBox(statusText, compatibleCount > 0 ? MessageType.Info : MessageType.Warning);
+                EditorGUILayout.HelpBox(statusText, compatibleCount > 0 ? MessageType.Info : MessageType.Warning);
+
+                // Password-masked EditorPrefs passphrase helper (never serialized into scene/prefab)
+                EditorGUILayout.Space(2);
+                string savedPass = EditorPrefs.GetString(AvatarShieldPlugin.EditorPrefsPassphraseKey, string.Empty);
+                EditorGUI.BeginChangeCheck();
+                string newPass = EditorGUILayout.PasswordField(
+                    new GUIContent("本地密钥库口令 (EditorPrefs)", "用于加密项目根目录外的 vault.oas.json，不会写入场景或 .vrca"),
+                    savedPass);
+                if (EditorGUI.EndChangeCheck())
+                {
+                    EditorPrefs.SetString(AvatarShieldPlugin.EditorPrefsPassphraseKey, newPass ?? string.Empty);
+                }
+
+                if (string.IsNullOrEmpty(newPass) && string.IsNullOrEmpty(config.options.vaultPassphrase))
+                {
+                    EditorGUILayout.HelpBox(
+                        "请先设置本地密钥库口令（上方密码框），构建时会将随机 56-bit 密钥加密写入项目根目录外的 vault.oas.json。",
+                        MessageType.Warning);
+                }
+            }
+            else
+            {
+                var previewSecrets = KeyDerivation.DeriveBuildSecrets(bpId, config.options.customSalt);
+                string statusText =
+                    $"当前模式: OfflineLut（v0.1 离线兼容模式）\n" +
+                    $"Blueprint ID (构建期绑定): {bpId}\n" +
+                    $"派生 8-bit 密钥 (Preview Key): {previewSecrets.TargetKey} (1..255)\n" +
+                    $"同步参数开销: {(config.options.injectFxLayer ? "8 / 256 bits (1 Int)" : "0 / 256 bits")}\n" +
+                    $"CRT 显存开销: 0 CRTs (仅 4 KB 256x1 LUT)\n" +
+                    $"兼容渲染器: {compatibleCount} / {totalRenderers}";
+
+                EditorGUILayout.HelpBox(statusText, compatibleCount > 0 ? MessageType.Info : MessageType.Warning);
+            }
 
             if (compatibleCount == 0 && totalRenderers > 0)
             {
+                string reqProp = MeshScramblePass.GetRequiredPropertyName(mode);
                 EditorGUILayout.HelpBox(
-                    "当前没有材质声明 _OasPermLUT 属性。请在着色器中 #include OpenAvatarShield.hlsl，" +
-                    "使用内置 OpenAvatarShield/Toon，或勾选 autoSwapUnsupportedShaders。",
+                    $"当前没有材质声明 {reqProp} 属性。请按接入指南 #include 对应 HLSL 头文件，使用内置示例 Shader，或勾选 autoSwapUnsupportedShaders。",
                     MessageType.Warning);
             }
 
             EditorGUILayout.Space(4);
             SerializedProperty optionsProp = serializedObject.FindProperty("options");
             EditorGUILayout.PropertyField(optionsProp, includeChildren: true);
-
-            EditorGUILayout.Space(4);
-            EditorGUILayout.HelpBox(
-                "安全边界说明：VRChat Avatars 3.0 运行时无法在 Shader 中读取实时 blueprintId，" +
-                "本插件在 NDMF 构建期按 blueprintId 派生独立密钥与 256 项混乱映射表，" +
-                "定位为低开销防初级静态解包混淆器（非密码学不可逆加密）。",
-                MessageType.None);
 
             serializedObject.ApplyModifiedProperties();
         }

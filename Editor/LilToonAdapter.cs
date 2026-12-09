@@ -203,33 +203,49 @@ namespace OpenAvatarShield.Editor
             return true;
         }
 
+        internal static string GetModeFolder(ShieldMode mode)
+        {
+            return mode == ShieldMode.OscDualSymmetric ? "OSC" : "Offline";
+        }
+
+        internal static string GetWrapperAssetPath(VariantSpec spec, ShieldMode mode)
+        {
+            return $"{GeneratedRootAssetDir}/{GetModeFolder(mode)}/{spec.ContainerFileName}";
+        }
+
+        internal static string GetPassAssetPath(string passFileName, ShieldMode mode)
+        {
+            return $"{GeneratedRootAssetDir}/{GetModeFolder(mode)}/{passFileName}";
+        }
+
         public static bool HasGeneratedCompanionShader(ShieldMode mode)
         {
-            if (!TryGetMappedShaderName("lilToon", mode, out string opaqueName) ||
-                !TryGetMappedShaderName("Hidden/lilToonOutline", mode, out string outlineName))
-            {
-                return false;
-            }
-
-            Shader opaqueSh = Shader.Find(opaqueName);
-            Shader outlineSh = Shader.Find(outlineName);
-            if (opaqueSh == null || outlineSh == null)
-            {
-                return false;
-            }
-
             string requiredProp = MeshScramblePass.GetRequiredPropertyName(mode);
+            Shader opaqueSh = AssetDatabase.LoadAssetAtPath<Shader>(GetPassAssetPath("lts.lilcontainer", mode));
+            Shader outlineSh = AssetDatabase.LoadAssetAtPath<Shader>(GetPassAssetPath("lts_o.lilcontainer", mode));
+            Shader passOpaqueSh = AssetDatabase.LoadAssetAtPath<Shader>(GetPassAssetPath("ltspass_opaque.lilcontainer", mode));
+            if (opaqueSh == null || outlineSh == null || passOpaqueSh == null)
+            {
+                return false;
+            }
+
+            if (ShaderUtil.ShaderHasError(opaqueSh) ||
+                ShaderUtil.ShaderHasError(outlineSh) ||
+                ShaderUtil.ShaderHasError(passOpaqueSh))
+            {
+                return false;
+            }
+
             if (opaqueSh.FindPropertyIndex(requiredProp) < 0 || outlineSh.FindPropertyIndex(requiredProp) < 0)
             {
                 return false;
             }
 
-            string modeFolder = mode == ShieldMode.OscDualSymmetric ? "OSC" : "Offline";
             string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
             string customHlslPath = Path.GetFullPath(Path.Combine(
                 projectRoot,
                 GeneratedRootAssetDir,
-                modeFolder,
+                GetModeFolder(mode),
                 "custom.hlsl"));
             if (!File.Exists(customHlslPath))
             {
@@ -245,6 +261,130 @@ namespace OpenAvatarShield.Editor
             }
         }
 
+        public static string GetCompanionHealthSummary(ShieldMode mode)
+        {
+            string modeFolder = GetModeFolder(mode);
+            string requiredProp = MeshScramblePass.GetRequiredPropertyName(mode);
+            string outAssetDir = GeneratedRootAssetDir + "/" + modeFolder;
+            string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+            string outAbsDir = Path.GetFullPath(Path.Combine(projectRoot, outAssetDir));
+
+            string outlineContainerPath = GetPassAssetPath("lts_o.lilcontainer", mode);
+            string outlineAbsPath = Path.GetFullPath(Path.Combine(projectRoot, outlineContainerPath));
+            if (!File.Exists(outlineAbsPath))
+            {
+                bool hasLegacy = Directory.Exists(outAbsDir) && Directory.GetFiles(outAbsDir, "OAS_lilToon_*.shader").Length > 0;
+                return hasLegacy
+                    ? $"检测到旧版 V1/V2/V3 .shader 文件但缺少 V4 容器 '{outlineContainerPath}'"
+                    : $"尚未生成 V4 容器 '{outlineContainerPath}'";
+            }
+
+            Shader passOpaqueSh = AssetDatabase.LoadAssetAtPath<Shader>(GetPassAssetPath("ltspass_opaque.lilcontainer", mode));
+            if (passOpaqueSh == null)
+            {
+                var mainObj = AssetDatabase.LoadMainAssetAtPath(GetPassAssetPath("ltspass_opaque.lilcontainer", mode));
+                string typeName = mainObj != null ? mainObj.GetType().FullName : "null";
+                return $"Pass 容器 ltspass_opaque.lilcontainer 未导入为 Shader（MainAsset={typeName}，请检查 lilToon 的 lilShaderContainerImporter 是否启用）";
+            }
+            if (ShaderUtil.ShaderHasError(passOpaqueSh))
+            {
+                return $"Pass 容器 ltspass_opaque.lilcontainer 编译失败：{DescribeShaderDiagnostics(passOpaqueSh, requiredProp)}";
+            }
+
+            Shader opaqueSh = AssetDatabase.LoadAssetAtPath<Shader>(GetPassAssetPath("lts.lilcontainer", mode));
+            Shader outlineSh = AssetDatabase.LoadAssetAtPath<Shader>(outlineContainerPath);
+            if (opaqueSh == null || outlineSh == null)
+            {
+                var mainObj = AssetDatabase.LoadMainAssetAtPath(outlineContainerPath);
+                string typeName = mainObj != null ? mainObj.GetType().FullName : "null";
+                return $"外壳容器 '{outlineContainerPath}' 未导入为 Shader（MainAsset={typeName}）";
+            }
+            if (ShaderUtil.ShaderHasError(opaqueSh))
+            {
+                return $"外壳容器 lts.lilcontainer 编译失败：{DescribeShaderDiagnostics(opaqueSh, requiredProp)}";
+            }
+            if (ShaderUtil.ShaderHasError(outlineSh))
+            {
+                return $"外壳容器 lts_o.lilcontainer 编译失败：{DescribeShaderDiagnostics(outlineSh, requiredProp)}";
+            }
+            if (opaqueSh.FindPropertyIndex(requiredProp) < 0 || outlineSh.FindPropertyIndex(requiredProp) < 0)
+            {
+                return $"外壳容器缺少属性 '{requiredProp}'：{DescribeShaderDiagnostics(outlineSh, requiredProp)}";
+            }
+
+            string customHlslPath = Path.GetFullPath(Path.Combine(projectRoot, outAssetDir, "custom.hlsl"));
+            if (!File.Exists(customHlslPath) || !File.ReadAllText(customHlslPath, Encoding.UTF8).Contains(GeneratorVersionMarker))
+            {
+                return $"custom.hlsl 缺失或非 {GeneratorVersionMarker} 版本";
+            }
+
+            return "V4 (.lilcontainer) 已就绪";
+        }
+
+        public static string DescribeShaderDiagnostics(Shader sh, string requiredProp)
+        {
+            if (sh == null)
+            {
+                return "shader=null";
+            }
+
+            string assetPath = AssetDatabase.GetAssetPath(sh);
+            string mainType = "null";
+            if (!string.IsNullOrEmpty(assetPath))
+            {
+                var mainObj = AssetDatabase.LoadMainAssetAtPath(assetPath);
+                if (mainObj != null)
+                {
+                    mainType = mainObj.GetType().Name;
+                }
+            }
+
+            int propCount = sh.GetPropertyCount();
+            int propIdx = string.IsNullOrEmpty(requiredProp) ? -1 : sh.FindPropertyIndex(requiredProp);
+            bool hasError = ShaderUtil.ShaderHasError(sh);
+            string firstMsg = "none";
+            var msgs = ShaderUtil.GetShaderMessages(sh);
+            if (msgs != null && msgs.Length > 0)
+            {
+                var chosen = msgs[0];
+                for (int i = 0; i < msgs.Length; i++)
+                {
+                    if (msgs[i].severity.ToString().IndexOf("Error", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        chosen = msgs[i];
+                        break;
+                    }
+                }
+                firstMsg = $"{chosen.severity}:{chosen.message} ({chosen.file}:{chosen.line})";
+            }
+
+            string sourceInfo = string.Empty;
+            if (!string.IsNullOrEmpty(assetPath) && assetPath.EndsWith(".lilcontainer", StringComparison.OrdinalIgnoreCase))
+            {
+                bool hasSourceSubAsset = false;
+                bool sourceHasProp = false;
+                int sourceLen = 0;
+                var subAssets = AssetDatabase.LoadAllAssetsAtPath(assetPath);
+                if (subAssets != null)
+                {
+                    for (int i = 0; i < subAssets.Length; i++)
+                    {
+                        if (subAssets[i] is TextAsset ta && string.Equals(ta.name, "Shader Source", StringComparison.Ordinal))
+                        {
+                            hasSourceSubAsset = true;
+                            string txt = ta.text ?? string.Empty;
+                            sourceLen = txt.Length;
+                            sourceHasProp = !string.IsNullOrEmpty(requiredProp) && txt.Contains(requiredProp);
+                            break;
+                        }
+                    }
+                }
+                sourceInfo = $", hasSourceSubAsset={hasSourceSubAsset}, sourceHasProp={sourceHasProp}, sourceLen={sourceLen}";
+            }
+
+            return $"assetPath='{assetPath}', mainAssetType={mainType}, propCount={propCount}, propIdx={propIdx}, hasError={hasError}, msg='{firstMsg}'{sourceInfo}";
+        }
+
         public static bool HasOutdatedCompanionShader(ShieldMode mode)
         {
             return TryGetMappedShaderName("lilToon", mode, out string mappedName)
@@ -254,21 +394,41 @@ namespace OpenAvatarShield.Editor
 
         public static Shader TryResolveCompanionShader(Shader stockShader, ShieldMode mode, bool allowGenerate = false)
         {
-            if (stockShader == null || !TryGetMappedShaderName(stockShader.name, mode, out string mappedName))
+            if (stockShader == null || !VariantByStockName.TryGetValue(stockShader.name, out var spec))
             {
                 return null;
             }
 
-            Shader found = Shader.Find(mappedName);
-            if (found != null)
+            // Always prefer our deterministic V4 .lilcontainer asset path first so stale V1/V2/V3
+            // .shader files elsewhere in the project can never hijack Shader.Find resolution.
+            string v4Path = GetWrapperAssetPath(spec, mode);
+            Shader direct = AssetDatabase.LoadAssetAtPath<Shader>(v4Path);
+            if (direct != null)
             {
-                return found;
+                return direct;
+            }
+
+            if (TryGetMappedShaderName(stockShader.name, mode, out string mappedName))
+            {
+                Shader found = Shader.Find(mappedName);
+                if (found != null)
+                {
+                    return found;
+                }
             }
 
             if (allowGenerate && !Application.isPlaying && !BuildPipeline.isBuildingPlayer)
             {
                 EnsureCompanionShadersGenerated(mode, forceRegenerate: false);
-                return Shader.Find(mappedName);
+                direct = AssetDatabase.LoadAssetAtPath<Shader>(v4Path);
+                if (direct != null)
+                {
+                    return direct;
+                }
+                if (TryGetMappedShaderName(stockShader.name, mode, out string regeneratedName))
+                {
+                    return Shader.Find(regeneratedName);
+                }
             }
 
             return null;
@@ -277,6 +437,8 @@ namespace OpenAvatarShield.Editor
         /// <summary>
         /// Generates a complete official lilToon .lilcontainer custom shader suite under
         /// Assets/OpenAvatarShield_Generated/lilToon/{OSC|Offline}/, matching PCSS4lilToon's structure.
+        /// Uses 3-stage sequential import with ImportAssetOptions.ForceUpdate so support files and
+        /// pass containers are guaranteed imported before wrapper containers resolve UsePass/Properties.
         /// </summary>
         public static int EnsureCompanionShadersGenerated(ShieldMode mode, bool forceRegenerate = false)
         {
@@ -286,46 +448,86 @@ namespace OpenAvatarShield.Editor
                 return 0;
             }
 
-            string modeFolder = mode == ShieldMode.OscDualSymmetric ? "OSC" : "Offline";
+            string modeFolder = GetModeFolder(mode);
             string outAssetDir = GeneratedRootAssetDir + "/" + modeFolder;
             string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+            string rootAbsDir = Path.GetFullPath(Path.Combine(projectRoot, GeneratedRootAssetDir));
             string outAbsDir = Path.GetFullPath(Path.Combine(projectRoot, outAssetDir));
             string oasIncludePath = ResolveOasIncludePath(mode);
             var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
-            // Clean stale generated files (old V1/V2/V3 .shader or .lilcontainer files) so zero name collisions occur
-            if (forceRegenerate && Directory.Exists(outAbsDir))
+            // Stage 0: Clean stale generated files (old V1/V2/V3 .shader or .lilcontainer files) so zero name collisions occur
+            bool deletedAny = false;
+            if (Directory.Exists(outAbsDir))
             {
                 string[] existingFiles = Directory.GetFiles(outAbsDir, "*.*");
                 for (int i = 0; i < existingFiles.Length; i++)
                 {
                     string fn = Path.GetFileName(existingFiles[i]);
-                    if (fn.EndsWith(".shader", StringComparison.OrdinalIgnoreCase) ||
+                    bool isLegacy = fn.StartsWith("OAS_lilToon_", StringComparison.OrdinalIgnoreCase);
+                    bool isManagedExt = fn.EndsWith(".shader", StringComparison.OrdinalIgnoreCase) ||
                         fn.EndsWith(".lilcontainer", StringComparison.OrdinalIgnoreCase) ||
                         fn.EndsWith(".lilblock", StringComparison.OrdinalIgnoreCase) ||
-                        fn.EndsWith(".hlsl", StringComparison.OrdinalIgnoreCase))
+                        fn.EndsWith(".hlsl", StringComparison.OrdinalIgnoreCase);
+                    if ((forceRegenerate && isManagedExt) || isLegacy)
                     {
-                        AssetDatabase.DeleteAsset(outAssetDir + "/" + fn);
+                        if (AssetDatabase.DeleteAsset(outAssetDir + "/" + fn))
+                        {
+                            deletedAny = true;
+                        }
                     }
                 }
+            }
+            if (Directory.Exists(rootAbsDir))
+            {
+                string legacyPrefix = $"OAS_lilToon_{modeFolder}_";
+                string[] rootLegacy = Directory.GetFiles(rootAbsDir, legacyPrefix + "*.*");
+                for (int i = 0; i < rootLegacy.Length; i++)
+                {
+                    string fn = Path.GetFileName(rootLegacy[i]);
+                    if (fn.EndsWith(".shader", StringComparison.OrdinalIgnoreCase) ||
+                        fn.EndsWith(".lilcontainer", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (AssetDatabase.DeleteAsset(GeneratedRootAssetDir + "/" + fn))
+                        {
+                            deletedAny = true;
+                        }
+                    }
+                }
+            }
+            if (deletedAny)
+            {
+                AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
             }
 
             Directory.CreateDirectory(outAbsDir);
 
-            // 1. Write the 5 shared official lilToon custom shader support files
+            // Stage 1: Write & refresh the 5 shared official lilToon custom shader support files FIRST
             File.WriteAllText(Path.Combine(outAbsDir, "lilCustomShaderDatas.lilblock"), BuildDatasBlock(mode), utf8NoBom);
             File.WriteAllText(Path.Combine(outAbsDir, "lilCustomShaderProperties.lilblock"), BuildPropertiesBlock(mode), utf8NoBom);
             File.WriteAllText(Path.Combine(outAbsDir, "lilCustomShaderInsert.lilblock"), "#include \"custom_insert.hlsl\"\n", utf8NoBom);
             File.WriteAllText(Path.Combine(outAbsDir, "custom.hlsl"), BuildCustomHlsl(mode), utf8NoBom);
             File.WriteAllText(Path.Combine(outAbsDir, "custom_insert.hlsl"), BuildCustomInsertHlsl(oasIncludePath), utf8NoBom);
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
 
-            // 2. Write the 3 official ltspass_*.lilcontainer pass-provider files
+            // Stage 2: Write, force-reimport, and register the 3 official ltspass_*.lilcontainer pass-provider files
             var passPaths = new List<string>(3);
             WritePassContainer(outAbsDir, outAssetDir, "ltspass_opaque.lilcontainer", "ltspass_opaque", 0, "Default", utf8NoBom, passPaths);
             WritePassContainer(outAbsDir, outAssetDir, "ltspass_cutout.lilcontainer", "ltspass_cutout", 1, "Default", utf8NoBom, passPaths);
             WritePassContainer(outAbsDir, outAssetDir, "ltspass_transparent.lilcontainer", "ltspass_transparent", 2, "DefaultTwoSide", utf8NoBom, passPaths);
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
 
-            // 3. Write the 10 official lts*.lilcontainer wrapper files
+            foreach (var p in passPaths)
+            {
+                AssetDatabase.ImportAsset(p, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+                Shader sh = AssetDatabase.LoadAssetAtPath<Shader>(p);
+                if (sh != null)
+                {
+                    ShaderUtil.RegisterShader(sh);
+                }
+            }
+
+            // Stage 3: Write, force-reimport, and register the 10 official lts*.lilcontainer wrapper files
             var wrapperPaths = new List<string>(SupportedVariants.Length);
             foreach (var spec in SupportedVariants)
             {
@@ -334,23 +536,11 @@ namespace OpenAvatarShield.Editor
                 File.WriteAllText(Path.Combine(outAbsDir, spec.ContainerFileName), wrapperContent, utf8NoBom);
                 wrapperPaths.Add(outAssetDir + "/" + spec.ContainerFileName);
             }
-
-            // 4. Import in strict dependency order: Refresh -> Pass containers -> Wrapper containers
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
-
-            foreach (var p in passPaths)
-            {
-                AssetDatabase.ImportAsset(p, ImportAssetOptions.ForceSynchronousImport);
-                Shader sh = AssetDatabase.LoadAssetAtPath<Shader>(p);
-                if (sh != null)
-                {
-                    ShaderUtil.RegisterShader(sh);
-                }
-            }
 
             foreach (var p in wrapperPaths)
             {
-                AssetDatabase.ImportAsset(p, ImportAssetOptions.ForceSynchronousImport);
+                AssetDatabase.ImportAsset(p, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
                 Shader sh = AssetDatabase.LoadAssetAtPath<Shader>(p);
                 if (sh != null)
                 {
@@ -358,7 +548,7 @@ namespace OpenAvatarShield.Editor
                 }
             }
 
-            // 5. Verify compilation and property presence immediately
+            // Stage 4: Verify compilation, Shader properties, and Material probe immediately
             string requiredProp = MeshScramblePass.GetRequiredPropertyName(mode);
             int errCount = 0;
             int missingPropCount = 0;
@@ -370,23 +560,41 @@ namespace OpenAvatarShield.Editor
             foreach (var p in allContainers)
             {
                 Shader sh = AssetDatabase.LoadAssetAtPath<Shader>(p);
-                if (sh != null && ShaderUtil.ShaderHasError(sh))
+                if (sh == null)
                 {
                     errCount++;
-                    var msgs = ShaderUtil.GetShaderMessages(sh);
-                    string detail = (msgs != null && msgs.Length > 0) ? msgs[0].message : "unknown shader compile error";
-                    Debug.LogError($"[OpenAvatarShield] lilToon V4 附带着色器编译失败 '{sh.name}' ({p}): {detail}");
+                    var mainObj = AssetDatabase.LoadMainAssetAtPath(p);
+                    string typeName = mainObj != null ? mainObj.GetType().FullName : "null";
+                    Debug.LogError($"[OpenAvatarShield] lilToon V4 容器 '{p}' 导入后不是 Shader（MainAsset={typeName}）。");
+                }
+                else if (ShaderUtil.ShaderHasError(sh))
+                {
+                    errCount++;
+                    Debug.LogError(
+                        $"[OpenAvatarShield] lilToon V4 附带着色器编译失败 '{sh.name}' ({p}): {DescribeShaderDiagnostics(sh, requiredProp)}");
                 }
             }
 
             foreach (var p in wrapperPaths)
             {
                 Shader sh = AssetDatabase.LoadAssetAtPath<Shader>(p);
-                if (sh == null || sh.FindPropertyIndex(requiredProp) < 0)
+                bool hasShaderProp = sh != null && sh.FindPropertyIndex(requiredProp) >= 0;
+                bool hasMatProp = false;
+                if (sh != null)
+                {
+                    var probe = new Material(sh);
+                    hasMatProp = probe.HasProperty(requiredProp);
+                    UnityEngine.Object.DestroyImmediate(probe);
+                }
+
+                if (sh == null || !hasShaderProp || !hasMatProp)
                 {
                     missingPropCount++;
+                    string diag = sh != null
+                        ? DescribeShaderDiagnostics(sh, requiredProp)
+                        : $"MainAsset={(AssetDatabase.LoadMainAssetAtPath(p)?.GetType().FullName ?? "null")}";
                     Debug.LogError(
-                        $"[OpenAvatarShield] 外壳容器 '{p}' 导入后未找到属性 '{requiredProp}'（Shader={(sh != null ? sh.name : "null")}）。");
+                        $"[OpenAvatarShield] 外壳容器 '{p}' 导入后属性校验失败（requiredProp='{requiredProp}', hasShaderProp={hasShaderProp}, hasMatProp={hasMatProp}）：{diag}");
                 }
             }
 
@@ -505,7 +713,7 @@ namespace OpenAvatarShield.Editor
                     "    float _OasSaltLo; float _OasSaltHi; float _OasAmplitudeScale;\n" +
                     "\n" +
                     "#define LIL_CUSTOM_VERTEX_OS \\\n" +
-                    "    OasOscDecryptVertexWithParams(positionOS.xyz, input.normalOS, input.tangentOS, float4(input.uv3, input.uv4), _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi, _OasAmplitudeScale);\n";
+                    "    { float3 _oasPos = positionOS.xyz; OasOscDecryptVertexWithParams(_oasPos, input.normalOS, input.tangentOS, float4(input.uv3, input.uv4), _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi, _OasAmplitudeScale); positionOS.xyz = _oasPos; }\n";
             }
 
             return
@@ -522,7 +730,7 @@ namespace OpenAvatarShield.Editor
                 "    sampler2D _OasPermLUT;\n" +
                 "\n" +
                 "#define LIL_CUSTOM_VERTEX_OS \\\n" +
-                "    OasDecryptVertexWithParams(positionOS.xyz, input.normalOS, input.tangentOS, float4(input.uv3, input.uv4), _OasPermLUT, _OasKey, _OasAmplitudeScale);\n";
+                "    { float3 _oasPos = positionOS.xyz; OasDecryptVertexWithParams(_oasPos, input.normalOS, input.tangentOS, float4(input.uv3, input.uv4), _OasPermLUT, _OasKey, _OasAmplitudeScale); positionOS.xyz = _oasPos; }\n";
         }
 
         private static string BuildCustomInsertHlsl(string oasIncludePath)

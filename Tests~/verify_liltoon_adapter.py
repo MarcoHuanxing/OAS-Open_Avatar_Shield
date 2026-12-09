@@ -213,9 +213,22 @@ def test_repo_hlsl_and_cs_hooks() -> None:
     assert "DefaultUsePassOutline" in adapter_cs
     assert "DefaultTwoSide" in adapter_cs
     assert 'Replace \\"#pragma target 3.5\\" \\"#pragma target 4.0\\"' in adapter_cs
+    assert "ImportAssetOptions.ForceUpdate" in adapter_cs
+    assert adapter_cs.count("AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport)") >= 3
+    assert "AssetDatabase.LoadAssetAtPath<Shader>(v4Path)" in adapter_cs
+    assert "DescribeShaderDiagnostics" in adapter_cs
+    assert "GetCompanionHealthSummary" in adapter_cs
+    assert "float3 _oasPos = positionOS.xyz;" in adapter_cs
 
     mp_cs = (REPO_ROOT / "Editor/MaterialPatchPass.cs").read_text(encoding="utf-8")
     assert "new Material(targetShader)" in mp_cs and "CopyPropertiesFromMaterial(src)" in mp_cs
+    assert "hasPropBeforeCopy" in mp_cs
+    assert "DescribeShaderDiagnostics" in mp_cs
+    assert "GetCompanionHealthSummary" in mp_cs
+
+    ed_cs = (REPO_ROOT / "Editor/Inspector/AvatarShieldConfigEditor.cs").read_text(encoding="utf-8")
+    assert "GetCompanionHealthSummary" in ed_cs
+    assert "V4 已就绪" in ed_cs
 
     print("[PASS] Test 3 (Repo HLSL/Shader/LilToonAdapter V4 .lilcontainer + MaterialVariant hooks): verified")
 

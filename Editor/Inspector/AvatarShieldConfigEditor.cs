@@ -112,7 +112,10 @@ namespace OpenAvatarShield.Editor.Inspector
             {
                 bool hasLilCompanion = LilToonAdapter.HasGeneratedCompanionShader(mode);
                 EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
-                EditorGUILayout.LabelField($"检测到原版 lilToon（模型命中 {lilToonMaterialCount} 个材质）", EditorStyles.miniLabel);
+                string lilLabel = hasLilCompanion
+                    ? $"检测到原版 lilToon（命中 {lilToonMaterialCount} 个材质 · V4 已就绪）"
+                    : $"检测到原版 lilToon（模型命中 {lilToonMaterialCount} 个材质）";
+                EditorGUILayout.LabelField(lilLabel, EditorStyles.miniLabel);
                 if (GUILayout.Button("生成 / 刷新 lilToon 附带着色器", GUILayout.Width(210)))
                 {
                     int generated = LilToonAdapter.EnsureCompanionShadersGenerated(mode, forceRegenerate: true);
@@ -122,10 +125,11 @@ namespace OpenAvatarShield.Editor.Inspector
 
                 if (config.options.autoAdaptLilToon && lilToonMaterialCount > 0 && !hasLilCompanion)
                 {
-                    string warnMsg = LilToonAdapter.HasOutdatedCompanionShader(mode)
-                        ? "检测到旧版或异常的 lilToon 附带着色器。请点击上方「生成 / 刷新 lilToon 附带着色器」升级到 V4（lilToon 官方 .lilcontainer 架构，支持 PCSS 同款零损管线）！"
-                        : "当前模式尚未生成 lilToon 附带着色器。请先在 Edit Mode 点击上方「生成 / 刷新 lilToon 附带着色器」后再进入 Play Mode 或上传。";
-                    EditorGUILayout.HelpBox(warnMsg, MessageType.Warning);
+                    string health = LilToonAdapter.GetCompanionHealthSummary(mode);
+                    string errMsg =
+                        $"lilToon V4 附带着色器未就绪：{health}\n" +
+                        "请先在 Edit Mode 点击上方「生成 / 刷新 lilToon 附带着色器」，确认 Console 打印「编译错误=0, 缺属性=0」后再进入 Play Mode 或上传。";
+                    EditorGUILayout.HelpBox(errMsg, MessageType.Error);
                 }
             }
 

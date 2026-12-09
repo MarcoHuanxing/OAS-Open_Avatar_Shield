@@ -1,5 +1,6 @@
 using nadena.dev.ndmf;
 using OpenAvatarShield.Runtime;
+using UnityEditor;
 using UnityEngine;
 
 namespace OpenAvatarShield.Editor
@@ -36,6 +37,7 @@ namespace OpenAvatarShield.Editor
                 : null;
 
             string requiredProp = MeshScramblePass.GetRequiredPropertyName(state.Mode);
+            bool loggedStaleLilToonError = false;
 
             foreach (var renderer in state.ProtectedRenderers)
             {
@@ -67,11 +69,13 @@ namespace OpenAvatarShield.Editor
                         {
                             if (state.Options.autoAdaptLilToon && LilToonAdapter.IsStockLilToonShader(src.shader))
                             {
-                                if (!LilToonAdapter.HasGeneratedCompanionShader(state.Mode))
+                                if (!loggedStaleLilToonError && !LilToonAdapter.HasGeneratedCompanionShader(state.Mode))
                                 {
-                                    Debug.LogWarning(
-                                        "[OpenAvatarShield] lilToon 附带着色器尚未生成或仍为旧版 V1（不支持 UsePass/ltspass_* 实机解密）。" +
-                                        "请退出运行模式后，在 Inspector 里点击「生成 / 刷新 lilToon 附带着色器」升级到 V2！");
+                                    loggedStaleLilToonError = true;
+                                    string health = LilToonAdapter.GetCompanionHealthSummary(state.Mode);
+                                    Debug.LogError(
+                                        $"[OpenAvatarShield] lilToon V4 附带着色器未就绪（{health}）。" +
+                                        "请先退出运行模式，在 AvatarShieldConfig 上点击「生成 / 刷新 lilToon 附带着色器」，确认 Console 打印「编译错误=0, 缺属性=0」后再进入 Play Mode！");
                                 }
 
                                 Shader lilCompanion = LilToonAdapter.TryResolveCompanionShader(src.shader, state.Mode, allowGenerate: false);
@@ -81,8 +85,8 @@ namespace OpenAvatarShield.Editor
                                 }
                                 else
                                 {
-                                    Debug.LogWarning(
-                                        $"[OpenAvatarShield] 未找到 '{src.shader.name}' 对应的 lilToon 附带着色器。" +
+                                    Debug.LogError(
+                                        $"[OpenAvatarShield] 未找到 '{src.shader.name}' 对应的 lilToon V4 附带着色器。" +
                                         "请先在 Edit Mode 下点击 Inspector 里的「生成 / 刷新 lilToon 附带着色器」（或菜单 Tools > OpenAvatarShield）。");
                                 }
                             }
@@ -95,6 +99,7 @@ namespace OpenAvatarShield.Editor
                         // Construct a standalone non-variant Material directly from targetShader and copy all
                         // resolved (inherited + overridden) properties from src — never mutates shader on a Variant!
                         clone = new Material(targetShader);
+                        bool hasPropBeforeCopy = clone.HasProperty(requiredProp);
                         clone.CopyPropertiesFromMaterial(src);
                         clone.name = src.name + "_OAS";
                         clone.renderQueue = src.renderQueue;
@@ -104,9 +109,14 @@ namespace OpenAvatarShield.Editor
 
                         if (targetShader != src.shader && !clone.HasProperty(requiredProp))
                         {
+                            bool srcIsVariant = false;
+#if UNITY_2022_1_OR_NEWER
+                            srcIsVariant = src.isVariant;
+#endif
+                            string diag = LilToonAdapter.DescribeShaderDiagnostics(targetShader, requiredProp);
                             Debug.LogError(
-                                $"[OpenAvatarShield] 材质 '{src.name}' 使用着色器 '{targetShader.name}' 创建后仍缺少属性 '{requiredProp}'！" +
-                                $"（当前 shader='{clone.shader?.name}'）。请检查 Console 是否有 lilToon 附带着色器编译错误。");
+                                $"[OpenAvatarShield] 材质 '{src.name}' (isVariant={srcIsVariant}) 使用着色器 '{targetShader.name}' 创建后仍缺少属性 '{requiredProp}'！" +
+                                $"（beforeCopy={hasPropBeforeCopy}, cloneShader='{clone.shader?.name}', {diag}）");
                         }
 
                         // Raw Unity Play Mode does not execute VRCAvatarDescriptor FX unless Gesture Manager runs.

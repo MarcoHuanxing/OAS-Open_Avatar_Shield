@@ -19,7 +19,7 @@ namespace OpenAvatarShield.Editor
     internal static class LilToonAdapter
     {
         public const string GeneratedRootAssetDir = "Assets/OpenAvatarShield_Generated/lilToon";
-        public const string GeneratorVersionMarker = "OAS_LILTOON_GEN_V2";
+        public const string GeneratorVersionMarker = "OAS_LILTOON_GEN_V3";
 
         internal sealed class VariantSpec
         {
@@ -61,30 +61,47 @@ namespace OpenAvatarShield.Editor
 
         public static bool HasGeneratedCompanionShader(ShieldMode mode)
         {
-            if (!TryGetMappedShaderName("lilToon", mode, out string mappedName) || Shader.Find(mappedName) == null)
+            if (!TryGetMappedShaderName("lilToon", mode, out string mappedName))
             {
                 return false;
             }
+            Shader sh = Shader.Find(mappedName);
+            if (sh == null)
+            {
+                return false;
+            }
+            string requiredProp = MeshScramblePass.GetRequiredPropertyName(mode);
+            if (sh.FindPropertyIndex(requiredProp) < 0)
+            {
+                return false;
+            }
+
             string modeFolder = mode == ShieldMode.OscDualSymmetric ? "OSC" : "Offline";
             string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
-            string opaqueAbsPath = Path.GetFullPath(Path.Combine(
-                projectRoot,
-                GeneratedRootAssetDir,
-                modeFolder,
-                $"OAS_lilToon_{modeFolder}_Opaque.shader"));
-            if (!File.Exists(opaqueAbsPath))
+            string dirAbs = Path.GetFullPath(Path.Combine(projectRoot, GeneratedRootAssetDir, modeFolder));
+            string[] candidates =
             {
-                return false;
-            }
-            try
+                Path.Combine(dirAbs, $"OAS_lilToon_{modeFolder}_Opaque.lilcontainer"),
+                Path.Combine(dirAbs, $"OAS_lilToon_{modeFolder}_Opaque.shader")
+            };
+
+            for (int i = 0; i < candidates.Length; i++)
             {
-                string firstChunk = File.ReadAllText(opaqueAbsPath, Encoding.UTF8);
-                return firstChunk.Contains(GeneratorVersionMarker);
+                if (!File.Exists(candidates[i])) continue;
+                try
+                {
+                    string text = File.ReadAllText(candidates[i], Encoding.UTF8);
+                    if (text.Contains(GeneratorVersionMarker))
+                    {
+                        return true;
+                    }
+                }
+                catch
+                {
+                }
             }
-            catch
-            {
-                return false;
-            }
+
+            return false;
         }
 
         public static bool HasOutdatedCompanionShader(ShieldMode mode)
@@ -92,6 +109,23 @@ namespace OpenAvatarShield.Editor
             return TryGetMappedShaderName("lilToon", mode, out string mappedName)
                 && Shader.Find(mappedName) != null
                 && !HasGeneratedCompanionShader(mode);
+        }
+
+        internal static bool IsLilContainerSource(string assetPath, string src)
+        {
+            if (!string.IsNullOrEmpty(assetPath) &&
+                (assetPath.EndsWith(".lilcontainer", StringComparison.OrdinalIgnoreCase) ||
+                 assetPath.EndsWith(".lilinternal", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+            if (string.IsNullOrEmpty(src))
+            {
+                return false;
+            }
+            return src.Contains("lilProperties")
+                || src.Contains("lilSubShaderBRP")
+                || src.Contains("lilPassShaderName");
         }
 
         internal static string SanitizePassShaderKey(string stockPassShaderName)
@@ -118,8 +152,17 @@ namespace OpenAvatarShield.Editor
                 return result;
             }
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            var rx = new Regex(@"UsePass\s+""([^""]+)/([^""/]+)""", RegexOptions.IgnoreCase);
-            foreach (Match m in rx.Matches(shaderSource))
+            var rxUsePass = new Regex(@"UsePass\s+""([^""]+)/([^""/]+)""", RegexOptions.IgnoreCase);
+            foreach (Match m in rxUsePass.Matches(shaderSource))
+            {
+                string targetShader = m.Groups[1].Value.Trim();
+                if (!string.IsNullOrEmpty(targetShader) && seen.Add(targetShader))
+                {
+                    result.Add(targetShader);
+                }
+            }
+            var rxLilPass = new Regex(@"lilPassShaderName\s+""([^""]+)""", RegexOptions.IgnoreCase);
+            foreach (Match m in rxLilPass.Matches(shaderSource))
             {
                 string targetShader = m.Groups[1].Value.Trim();
                 if (!string.IsNullOrEmpty(targetShader) && seen.Add(targetShader))
@@ -193,20 +236,37 @@ namespace OpenAvatarShield.Editor
             string outAbsDir = Path.GetFullPath(Path.Combine(projectRoot, outAssetDir));
             string oasIncludePath = ResolveOasIncludePath(mode);
 
-            // Pass 1: Read stock wrapper shaders & BFS-discover all referenced UsePass target shaders (e.g. Hidden/ltspass_opaque)
-            var wrapperSources = new List<(VariantSpec spec, string stockDirUnity, string src)>();
+            // Pass 0: Clean stale generated .shader / .lilcontainer files when force-regenerating
+            // so old broken V1/V2 .shader files never collide with V3 .lilcontainer files!
+            if (forceRegenerate && Directory.Exists(outAbsDir))
+            {
+                string[] oldFiles = Directory.GetFiles(outAbsDir, "OAS_lilToon_*.*");
+                for (int i = 0; i < oldFiles.Length; i++)
+                {
+                    string fn = Path.GetFileName(oldFiles[i]);
+                    if (fn.EndsWith(".shader", StringComparison.OrdinalIgnoreCase) ||
+                        fn.EndsWith(".lilcontainer", StringComparison.OrdinalIgnoreCase))
+                    {
+                        AssetDatabase.DeleteAsset(outAssetDir + "/" + fn);
+                    }
+                }
+            }
+
+            // Pass 1: Read stock wrapper shaders & BFS-discover all referenced UsePass / lilPassShaderName targets
+            var wrapperSources = new List<(VariantSpec spec, string stockAssetPath, string stockDirUnity, string src, bool isContainer)>();
             var passQueue = new Queue<string>();
             var passVisited = new HashSet<string>(StringComparer.Ordinal);
-            var passSources = new List<(string stockShaderName, string stockDirUnity, string src)>();
+            var passSources = new List<(string stockShaderName, string stockAssetPath, string stockDirUnity, string src, bool isContainer)>();
             var usePassTargetMap = new Dictionary<string, string>(StringComparer.Ordinal);
 
             foreach (var spec in SupportedVariants)
             {
-                if (!TryReadShaderSource(spec.StockShaderName, projectRoot, out string stockDirUnity, out string src))
+                if (!TryReadShaderSource(spec.StockShaderName, projectRoot, out string stockAssetPath, out string stockDirUnity, out string src))
                 {
                     continue;
                 }
-                wrapperSources.Add((spec, stockDirUnity, src));
+                bool isContainer = IsLilContainerSource(stockAssetPath, src);
+                wrapperSources.Add((spec, stockAssetPath, stockDirUnity, src, isContainer));
                 foreach (string refTarget in ExtractUsePassShaderNames(src))
                 {
                     if (passVisited.Add(refTarget))
@@ -219,12 +279,13 @@ namespace OpenAvatarShield.Editor
             while (passQueue.Count > 0)
             {
                 string stockPassName = passQueue.Dequeue();
-                if (!TryReadShaderSource(stockPassName, projectRoot, out string passDirUnity, out string passSrc))
+                if (!TryReadShaderSource(stockPassName, projectRoot, out string passAssetPath, out string passDirUnity, out string passSrc))
                 {
                     continue;
                 }
+                bool isContainer = IsLilContainerSource(passAssetPath, passSrc);
                 usePassTargetMap[stockPassName] = GetMappedPassShaderName(stockPassName, mode);
-                passSources.Add((stockPassName, passDirUnity, passSrc));
+                passSources.Add((stockPassName, passAssetPath, passDirUnity, passSrc, isContainer));
 
                 foreach (string nestedTarget in ExtractUsePassShaderNames(passSrc))
                 {
@@ -240,12 +301,13 @@ namespace OpenAvatarShield.Editor
             var wrapperImportedPaths = new List<string>();
             Directory.CreateDirectory(outAbsDir);
 
-            // Pass 2: Write companion Pass-Provider shaders FIRST (the real HLSLPROGRAM passes!)
+            // Pass 2: Write companion Pass-Provider files FIRST (the real HLSLPROGRAM passes!)
             foreach (var item in passSources)
             {
                 string targetPassShaderName = usePassTargetMap[item.stockShaderName];
                 string safeKey = SanitizePassShaderKey(item.stockShaderName);
-                string fileName = $"OAS_lilToon_{modeFolder}_Pass_{safeKey}.shader";
+                string ext = item.isContainer ? ".lilcontainer" : ".shader";
+                string fileName = $"OAS_lilToon_{modeFolder}_Pass_{safeKey}{ext}";
                 string targetAssetPath = outAssetDir + "/" + fileName;
                 string targetAbsPath = Path.Combine(outAbsDir, fileName);
 
@@ -264,18 +326,20 @@ namespace OpenAvatarShield.Editor
                     targetPassShaderName,
                     mode,
                     oasIncludePath,
-                    usePassTargetMap);
+                    usePassTargetMap,
+                    item.isContainer);
 
                 File.WriteAllText(targetAbsPath, generated, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
                 passImportedPaths.Add(targetAssetPath);
                 written++;
             }
 
-            // Pass 3: Write wrapper shaders with UsePass redirected to our companion Pass-Provider shaders
+            // Pass 3: Write wrapper files with UsePass / lilPassShaderName redirected to our companion Pass-Providers
             foreach (var item in wrapperSources)
             {
                 TryGetMappedShaderName(item.spec.StockShaderName, mode, out string targetShaderName);
-                string fileName = $"OAS_lilToon_{modeFolder}_{item.spec.ShortKey}.shader";
+                string ext = item.isContainer ? ".lilcontainer" : ".shader";
+                string fileName = $"OAS_lilToon_{modeFolder}_{item.spec.ShortKey}{ext}";
                 string targetAssetPath = outAssetDir + "/" + fileName;
                 string targetAbsPath = Path.Combine(outAbsDir, fileName);
 
@@ -294,14 +358,15 @@ namespace OpenAvatarShield.Editor
                     targetShaderName,
                     mode,
                     oasIncludePath,
-                    usePassTargetMap);
+                    usePassTargetMap,
+                    item.isContainer);
 
                 File.WriteAllText(targetAbsPath, generated, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
                 wrapperImportedPaths.Add(targetAssetPath);
                 written++;
             }
 
-            // Pass 4: Import pass-providers FIRST, then wrappers so UsePass resolves immediately
+            // Pass 4: Import pass-providers FIRST, then wrappers so UsePass / lilPassShaderName resolves immediately
             if (passImportedPaths.Count > 0 || wrapperImportedPaths.Count > 0)
             {
                 AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
@@ -314,7 +379,10 @@ namespace OpenAvatarShield.Editor
                     AssetDatabase.ImportAsset(p, ImportAssetOptions.ForceSynchronousImport);
                 }
 
+                string requiredProp = MeshScramblePass.GetRequiredPropertyName(mode);
                 int errCount = 0;
+                int missingPropCount = 0;
+
                 var allImported = new List<string>(passImportedPaths.Count + wrapperImportedPaths.Count);
                 allImported.AddRange(passImportedPaths);
                 allImported.AddRange(wrapperImportedPaths);
@@ -329,16 +397,37 @@ namespace OpenAvatarShield.Editor
                         Debug.LogError($"[OpenAvatarShield] 生成的 lilToon 附带着色器编译失败 '{sh.name}' ({p}): {detail}");
                     }
                 }
+
+                foreach (var p in wrapperImportedPaths)
+                {
+                    Shader sh = AssetDatabase.LoadAssetAtPath<Shader>(p);
+                    if (sh == null || sh.FindPropertyIndex(requiredProp) < 0)
+                    {
+                        missingPropCount++;
+                        Debug.LogError(
+                            $"[OpenAvatarShield] 外壳着色器 '{p}' 导入后未找到属性 '{requiredProp}'（Shader={(sh != null ? sh.name : "null")}）。");
+                    }
+                }
+
+                string sampleSrcPath = wrapperSources.Count > 0 ? wrapperSources[0].stockAssetPath : "unknown";
+                bool sampleContainer = wrapperSources.Count > 0 && wrapperSources[0].isContainer;
                 Debug.Log(
-                    $"[OpenAvatarShield] lilToon V2 附带着色器生成完成：{passImportedPaths.Count} 个 Pass 着色器 + " +
-                    $"{wrapperImportedPaths.Count} 个外壳着色器（编译错误数={errCount}）。");
+                    $"[OpenAvatarShield] lilToon V3 附带着色器生成完成（源格式: {sampleSrcPath}, lilContainer={sampleContainer}）：" +
+                    $"{passImportedPaths.Count} 个 Pass + {wrapperImportedPaths.Count} 个外壳" +
+                    $"（编译错误={errCount}, 缺属性={missingPropCount}）。");
             }
 
             return written;
         }
 
-        private static bool TryReadShaderSource(string shaderName, string projectRoot, out string dirUnity, out string source)
+        private static bool TryReadShaderSource(
+            string shaderName,
+            string projectRoot,
+            out string stockAssetPath,
+            out string dirUnity,
+            out string source)
         {
+            stockAssetPath = null;
             dirUnity = "Packages/jp.lilxyzw.liltoon/Shader";
             source = null;
             Shader stock = Shader.Find(shaderName);
@@ -346,7 +435,7 @@ namespace OpenAvatarShield.Editor
             {
                 return false;
             }
-            string stockAssetPath = AssetDatabase.GetAssetPath(stock);
+            stockAssetPath = AssetDatabase.GetAssetPath(stock);
             if (string.IsNullOrEmpty(stockAssetPath))
             {
                 return false;
@@ -425,7 +514,8 @@ namespace OpenAvatarShield.Editor
             string targetShaderName,
             ShieldMode mode,
             string oasIncludePath = null,
-            Dictionary<string, string> usePassTargetMap = null)
+            Dictionary<string, string> usePassTargetMap = null,
+            bool isLilContainer = false)
         {
             string normalizedDir = (lilToonShaderDir ?? "Packages/jp.lilxyzw.liltoon/Shader").Replace('\\', '/').TrimEnd('/');
 
@@ -475,7 +565,7 @@ namespace OpenAvatarShield.Editor
                     return $"#include \"{normalizedDir}/{inc}\"";
                 });
 
-            // 3b. Redirect UsePass "Hidden/ltspass_.../PASSNAME" to our generated OAS companion pass-provider shaders!
+            // 3b. Redirect UsePass "Hidden/ltspass_.../PASSNAME" and lilPassShaderName "Hidden/ltspass_..."
             if (usePassTargetMap != null && usePassTargetMap.Count > 0)
             {
                 result = Regex.Replace(
@@ -492,6 +582,39 @@ namespace OpenAvatarShield.Editor
                         return m.Value;
                     },
                     RegexOptions.IgnoreCase);
+
+                result = Regex.Replace(
+                    result,
+                    @"lilPassShaderName\s+""([^""]+)""",
+                    m =>
+                    {
+                        string stockTarget = m.Groups[1].Value.Trim();
+                        if (usePassTargetMap.TryGetValue(stockTarget, out string mappedTarget))
+                        {
+                            return $"lilPassShaderName \"{mappedTarget}\"";
+                        }
+                        return m.Value;
+                    },
+                    RegexOptions.IgnoreCase);
+            }
+
+            // 3c. Absolutize relative .lilblock paths in lilToon 2.x .lilcontainer directives (leaving keywords intact)
+            bool containerMode = isLilContainer || IsLilContainerSource(string.Empty, result);
+            if (containerMode)
+            {
+                result = Regex.Replace(
+                    result,
+                    @"\b(lilProperties|lilSubShaderBRP|lilSubShaderURP|lilSubShaderHDRP|lilSubShaderInsert)\s+""([^""]+)""",
+                    m =>
+                    {
+                        string directive = m.Groups[1].Value;
+                        string arg = m.Groups[2].Value;
+                        if (arg.EndsWith(".lilblock", StringComparison.OrdinalIgnoreCase) && !IsExternalOrBuiltinInclude(arg))
+                        {
+                            return $"{directive} \"{normalizedDir}/{arg}\"";
+                        }
+                        return m.Value;
+                    });
             }
 
             // 4. Upgrade #pragma target 2.0 / 2.5 / 3.0 / 3.5 -> 4.0 in OSC XTEA mode for native uint32 bit-ops
@@ -520,6 +643,15 @@ namespace OpenAvatarShield.Editor
                     @"(\bCGINCLUDE\b)",
                     "$1\n" + hookBlock,
                     RegexOptions.None);
+            }
+            else if (containerMode)
+            {
+                var anchor = Regex.Match(result, @"(SubShader\s*\{|\blilSubShader(?:BRP|URP|HDRP|Tags)\b)");
+                if (anchor.Success)
+                {
+                    string insert = "\n    HLSLINCLUDE\n" + hookBlock + "\n    ENDHLSL\n\n    ";
+                    result = result.Insert(anchor.Index, insert);
+                }
             }
             else
             {

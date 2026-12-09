@@ -204,9 +204,26 @@ def test_repo_hlsl_and_cs_hooks() -> None:
     adapter_cs = adapter_path.read_text(encoding="utf-8")
     assert "Hidden/lilToonCutoutOutline" in adapter_cs
     assert "TransformLilToonShaderSource" in adapter_cs
-    assert "OAS_LILTOON_GEN_V2" in adapter_cs
+    assert "OAS_LILTOON_GEN_V3" in adapter_cs
     assert "GetMappedPassShaderName" in adapter_cs
     assert "ExtractUsePassShaderNames" in adapter_cs
+    assert "IsLilContainerSource" in adapter_cs
+    assert "lilPassShaderName" in adapter_cs
+    assert ".lilcontainer" in adapter_cs
+
+    # Verify lilToon 2.x .lilcontainer lilPassShaderName redirection
+    mock_container = (
+        'Shader "Hidden/lilToonOutline"\n{\n    Properties\n    {\n        lilProperties "DefaultOpaque"\n    }\n'
+        '    lilPassShaderName "Hidden/ltspass_opaque"\n    lilSubShaderBRP "DefaultUsePass"\n}\n'
+    )
+    rewritten_container = re.sub(
+        r'lilPassShaderName\s+"([^"]+)"',
+        lambda m: 'lilPassShaderName "Hidden/OpenAvatarShield/lilToon/OSC/Pass/ltspass_opaque"'
+        if m.group(1) == "Hidden/ltspass_opaque"
+        else m.group(0),
+        mock_container,
+    )
+    assert 'lilPassShaderName "Hidden/OpenAvatarShield/lilToon/OSC/Pass/ltspass_opaque"' in rewritten_container
 
     # Verify UsePass redirection on realistic lilToon wrapper + ltspass_opaque pass-provider
     mock_wrapper = (

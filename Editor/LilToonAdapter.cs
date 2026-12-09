@@ -313,6 +313,25 @@ namespace OpenAvatarShield.Editor
                 {
                     AssetDatabase.ImportAsset(p, ImportAssetOptions.ForceSynchronousImport);
                 }
+
+                int errCount = 0;
+                var allImported = new List<string>(passImportedPaths.Count + wrapperImportedPaths.Count);
+                allImported.AddRange(passImportedPaths);
+                allImported.AddRange(wrapperImportedPaths);
+                foreach (var p in allImported)
+                {
+                    Shader sh = AssetDatabase.LoadAssetAtPath<Shader>(p);
+                    if (sh != null && ShaderUtil.ShaderHasError(sh))
+                    {
+                        errCount++;
+                        var msgs = ShaderUtil.GetShaderMessages(sh);
+                        string detail = (msgs != null && msgs.Length > 0) ? msgs[0].message : "unknown shader compile error";
+                        Debug.LogError($"[OpenAvatarShield] 生成的 lilToon 附带着色器编译失败 '{sh.name}' ({p}): {detail}");
+                    }
+                }
+                Debug.Log(
+                    $"[OpenAvatarShield] lilToon V2 附带着色器生成完成：{passImportedPaths.Count} 个 Pass 着色器 + " +
+                    $"{wrapperImportedPaths.Count} 个外壳着色器（编译错误数={errCount}）。");
             }
 
             return written;

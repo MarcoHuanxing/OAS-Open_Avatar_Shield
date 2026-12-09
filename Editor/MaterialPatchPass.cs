@@ -62,8 +62,16 @@ namespace OpenAvatarShield.Editor
 
                     if (!state.ClonedMaterials.TryGetValue(src, out Material clone))
                     {
-                        clone = Object.Instantiate(src);
+                        // Use new Material(src) + detach Material Variant parent so Unity 2022 Material Variants
+                        // become independent flattened materials and allow clone.shader = lilCompanion!
+                        clone = new Material(src);
                         clone.name = src.name + "_OAS";
+#if UNITY_2022_1_OR_NEWER
+                        if (clone.isVariant || clone.parent != null)
+                        {
+                            clone.parent = null;
+                        }
+#endif
 
                         if (!clone.HasProperty(requiredProp))
                         {
@@ -80,9 +88,16 @@ namespace OpenAvatarShield.Editor
                                 if (lilCompanion != null)
                                 {
                                     // Preserve 100% of lilToon's 700+ material properties losslessly!
-                                    int savedQueue = clone.renderQueue;
+                                    int savedQueue = src.renderQueue;
                                     clone.shader = lilCompanion;
                                     clone.renderQueue = savedQueue;
+
+                                    if (!clone.HasProperty(requiredProp))
+                                    {
+                                        Debug.LogError(
+                                            $"[OpenAvatarShield] 材质 '{src.name}' 切换着色器 '{lilCompanion.name}' 后仍缺少属性 '{requiredProp}'！" +
+                                            $"（当前 shader='{clone.shader?.name}'）。请检查 Console 是否有 lilToon 附带着色器编译错误。");
+                                    }
                                 }
                                 else
                                 {

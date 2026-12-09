@@ -224,7 +224,10 @@ def test_repo_hlsl_and_cs_hooks() -> None:
     assert 'UsePass "Hidden/OpenAvatarShield/lilToon/OSC/Pass/ltspass_opaque/FORWARD"' in rewritten_wrapper
     assert 'UsePass "Hidden/OpenAvatarShield/lilToon/OSC/Pass/ltspass_opaque/FORWARD_OUTLINE"' in rewritten_wrapper
 
-    print("[PASS] Test 3 (Repo HLSL/Shader/LilToonAdapter V2 UsePass hooks): all guards & UNITY_INITIALIZE_OUTPUT verified")
+    mp_cs = (REPO_ROOT / "Editor/MaterialPatchPass.cs").read_text(encoding="utf-8")
+    assert "new Material(src)" in mp_cs and "clone.parent = null;" in mp_cs
+
+    print("[PASS] Test 3 (Repo HLSL/Shader/LilToonAdapter V2 UsePass + MaterialVariant hooks): verified")
 
 
 def main() -> int:

@@ -6,7 +6,7 @@ namespace OpenAvatarShield.Runtime
     public enum ShieldMode
     {
         /// <summary>
-        /// v0.2 Flagship: Dual-symmetric encryption. Random 56-bit key is saved ONLY in an external
+        /// v0.2/v0.3 Flagship: Dual-symmetric encryption. Random 56-bit key is saved ONLY in an external
         /// authenticated local vault (outside Assets/) and transmitted at runtime via VRChat OSC
         /// (8 synced Floats = 64/256 bits, 1 FX state, 0 transitions, 0 CRTs, 0 LUT textures).
         /// </summary>
@@ -17,6 +17,20 @@ namespace OpenAvatarShield.Runtime
         /// and 1 synced 8-bit Int parameter (8/256 bits).
         /// </summary>
         OfflineLut = 1
+    }
+
+    public enum LockedPresentationMode
+    {
+        /// <summary>
+        /// Show the TBN-shattered encrypted mesh while locked (0 extra sync bits).
+        /// </summary>
+        ShatteredMesh = 0,
+
+        /// <summary>
+        /// Hide real avatar renderers while locked and display a fallback stand-in object
+        /// plus a world-space unlock progress bar driven by OSC (+8 sync bits for _OasProgress).
+        /// </summary>
+        FallbackAndProgressBar = 1
     }
 
     /// <summary>
@@ -31,6 +45,25 @@ namespace OpenAvatarShield.Runtime
 
         [Tooltip("Select Dual-Symmetric OSC XTEA mode (no key in .vrca) or Offline LUT mode (v0.1).")]
         public ShieldMode mode = ShieldMode.OscDualSymmetric;
+
+        [Header("Locked-State Presentation (未解密展示形态)")]
+        [Tooltip("Choose whether locked state shows the shattered mesh or swaps to a fallback model + unlock progress bar.")]
+        public LockedPresentationMode lockedMode = LockedPresentationMode.ShatteredMesh;
+
+        [Tooltip("Optional stand-in GameObject (under Avatar root) displayed while locked in FallbackAndProgressBar mode.")]
+        public GameObject fallbackReplacementObject = null;
+
+        [Tooltip("Automatically create a floating procedural progress bar quad above the avatar when lockedMode = FallbackAndProgressBar.")]
+        public bool autoCreateProgressBar = true;
+
+        [Tooltip("Optional custom Renderer with material._OasProgress to use instead of the auto-created progress bar quad.")]
+        public Renderer customProgressBarRenderer = null;
+
+        [Tooltip("Local offset (meters) of the auto-created progress bar relative to the Avatar root.")]
+        public Vector3 progressBarLocalOffset = new Vector3(0f, 1.95f, 0f);
+
+        [Tooltip("Width and height (meters) of the auto-created progress bar quad.")]
+        public Vector2 progressBarSize = new Vector2(0.42f, 0.055f);
 
         [Header("Blueprint Binding")]
         [Tooltip("Bind build-time vault index / key derivation to PipelineManager.blueprintId.")]
@@ -55,7 +88,7 @@ namespace OpenAvatarShield.Runtime
         [Tooltip("If enabled, unlocks locally ONLY in Unity Editor Play Mode (!isBuildingPlayer) for quick preview. Upload builds are ALWAYS locked (0.0).")]
         public bool allowPlayModeLocalUnlock = false;
 
-        [Header("TBN Mesh Vertex Scrambling")]
+        [Header("TBN Mesh & 0-CRT Texture Encryption")]
         [Range(0.01f, 2.0f)]
         [Tooltip("Maximum local-space TBN displacement amplitude in meters for rigid vertices.")]
         public float scrambleAmplitude = 0.35f;
@@ -74,11 +107,43 @@ namespace OpenAvatarShield.Runtime
         [Tooltip("Also scramble static MeshFilter + MeshRenderer meshes on the avatar.")]
         public bool includeStaticMeshRenderers = true;
 
+        [Tooltip("0-CRT 16x16 Feistel tile shuffle + RGB channel permutation on _MainTex for shaders declaring _OasTexEncrypted (OscDualSymmetric mode).")]
+        public bool encryptMainTextures = false;
+
         [Tooltip("Automatically adapt stock lilToon materials to OpenAvatarShield lilToon companion variants at NDMF build time (zero material property loss).")]
         public bool autoAdaptLilToon = true;
 
         [Tooltip("Automatically swap materials whose shaders lack OAS properties to the matching built-in OpenAvatarShield Toon shader.")]
         public bool autoSwapUnsupportedShaders = false;
+
+        [Header("Meme String Obfuscator (整活模式：棍木混合替换)")]
+        [Tooltip("Enable fun meme-string replacement on non-preserved BlendShapes, non-bone objects, and cloned asset names.")]
+        public bool enableMemeNameObfuscation = false;
+
+        [Tooltip("Comma-separated meme token pool mixed into unique obfuscated names (default: 棍,木,棍木,木棍).")]
+        public string memeTokensCsv = "棍,木,棍木,木棍";
+
+        [Range(4, 24)]
+        [Tooltip("Number of meme tokens per generated obfuscated name.")]
+        public int memeNameTokenLength = 10;
+
+        [Tooltip("Preserve all canonical Japanese/English MMD BlendShapes (あ, い, まばたき, 笑い, ウィンク, etc.).")]
+        public bool preserveMmdBlendShapes = true;
+
+        [Tooltip("Preserve VRChat Descriptor Viseme/Eyelid BlendShapes and vrc.v_* / vrc.blink* / Basis names.")]
+        public bool preserveBaseVisemeAndEyelidBlendShapes = true;
+
+        [Tooltip("Keep the 'Body' GameObject name intact for MMD Dance World compatibility.")]
+        public bool preserveMmdBodyObject = true;
+
+        [Tooltip("Rename non-preserved custom BlendShapes and rewrite matching AnimationClip curves.")]
+        public bool memeObfuscateBlendShapes = true;
+
+        [Tooltip("Rename eligible non-Humanoid / non-Body child GameObjects and rewrite AnimationClip paths.")]
+        public bool memeObfuscateNonBoneObjects = true;
+
+        [Tooltip("Rename cloned Mesh, Material, AnimationClip, and AnimatorController asset names.")]
+        public bool memeObfuscateAssetNames = true;
 
         [Header("FX Animator Injection")]
         [Tooltip("Inject FX key driver layer and Expression Parameters automatically.")]

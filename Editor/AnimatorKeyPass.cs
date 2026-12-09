@@ -79,6 +79,13 @@ namespace OpenAvatarShield.Editor
             exprParams.name = (descriptor.expressionParameters != null ? descriptor.expressionParameters.name : "OAS_Params") + "_OAS";
 
             var nameSet = new HashSet<string>(paramNames);
+            bool useFallbackPresentation = state.Options.lockedMode == LockedPresentationMode.FallbackAndProgressBar;
+            string progParamName = prefix + "Prog";
+            if (useFallbackPresentation)
+            {
+                nameSet.Add(progParamName);
+            }
+
             var list = new List<VRCExpressionParameters.Parameter>();
             if (exprParams.parameters != null)
             {
@@ -100,6 +107,18 @@ namespace OpenAvatarShield.Editor
                     name = paramNames[i],
                     valueType = VRCExpressionParameters.ValueType.Float,
                     defaultValue = defVal,
+                    saved = false,
+                    networkSynced = true
+                });
+            }
+
+            if (useFallbackPresentation)
+            {
+                list.Add(new VRCExpressionParameters.Parameter
+                {
+                    name = progParamName,
+                    valueType = VRCExpressionParameters.ValueType.Float,
+                    defaultValue = playModePreview ? 1.0f : 0.0f,
                     saved = false,
                     networkSynced = true
                 });
@@ -163,7 +182,132 @@ namespace OpenAvatarShield.Editor
                 stateMachine = sm
             });
 
+            if (useFallbackPresentation)
+            {
+                InjectFallbackPresentationLayer(avatarRoot, fxController, state, progParamName, playModePreview);
+            }
+
             AssignFxController(descriptor, fxController, fxIndex);
+        }
+
+        private static void InjectFallbackPresentationLayer(
+            GameObject avatarRoot,
+            AnimatorController fxController,
+            ShieldBuildContext state,
+            string progParamName,
+            bool playModePreview)
+        {
+            EnsureParameter(fxController, progParamName, AnimatorControllerParameterType.Float, 0, playModePreview ? 1.0f : 0.0f);
+
+            Renderer progRenderer = state.Options.customProgressBarRenderer;
+            if (progRenderer == null && state.Options.autoCreateProgressBar)
+            {
+                Shader barShader = Shader.Find("OpenAvatarShield/ProgressBar");
+                if (barShader != null)
+                {
+                    GameObject barGo = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                    barGo.name = "OAS_UnlockProgressBar";
+                    var col = barGo.GetComponent<Collider>();
+                    if (col != null)
+                    {
+                        UnityEngine.Object.DestroyImmediate(col);
+                    }
+                    barGo.transform.SetParent(avatarRoot.transform, false);
+                    barGo.transform.localPosition = state.Options.progressBarLocalOffset;
+                    barGo.transform.localScale = new Vector3(
+                        Mathf.Max(0.05f, state.Options.progressBarSize.x),
+                        Mathf.Max(0.01f, state.Options.progressBarSize.y),
+                        1.0f);
+                    var mr = barGo.GetComponent<MeshRenderer>();
+                    var barMat = new Material(barShader) { name = "OAS_ProgressBar_Mat" };
+                    barMat.SetFloat("_OasProgress", 0f);
+                    mr.sharedMaterial = barMat;
+                    progRenderer = mr;
+                    state.AutoCreatedProgressBarObject = barGo;
+                }
+            }
+
+            GameObject fallbackGo = state.Options.fallbackReplacementObject;
+
+            var locked0Clip = new AnimationClip { name = "OAS_Fallback_Prog0" };
+            var locked1Clip = new AnimationClip { name = "OAS_Fallback_Prog1" };
+            var unlockedClip = new AnimationClip { name = "OAS_Fallback_Unlocked" };
+
+            var curveOn = new AnimationCurve(new Keyframe(0f, 1f), new Keyframe(1f / 60f, 1f));
+            var curveOff = new AnimationCurve(new Keyframe(0f, 0f), new Keyframe(1f / 60f, 0f));
+
+            // Toggle real protected renderers OFF while locked, ON when unlocked
+            foreach (var r in state.ProtectedRenderers)
+            {
+                if (r == null) continue;
+                string rel = AnimationUtility.CalculateTransformPath(r.transform, avatarRoot.transform);
+                var b = EditorCurveBinding.FloatCurve(rel, typeof(GameObject), "m_IsActive");
+                AnimationUtility.SetEditorCurve(locked0Clip, b, curveOff);
+                AnimationUtility.SetEditorCurve(locked1Clip, b, curveOff);
+                AnimationUtility.SetEditorCurve(unlockedClip, b, curveOn);
+            }
+
+            if (fallbackGo != null)
+            {
+                string rel = AnimationUtility.CalculateTransformPath(fallbackGo.transform, avatarRoot.transform);
+                var b = EditorCurveBinding.FloatCurve(rel, typeof(GameObject), "m_IsActive");
+                AnimationUtility.SetEditorCurve(locked0Clip, b, curveOn);
+                AnimationUtility.SetEditorCurve(locked1Clip, b, curveOn);
+                AnimationUtility.SetEditorCurve(unlockedClip, b, curveOff);
+            }
+
+            if (progRenderer != null)
+            {
+                string rel = AnimationUtility.CalculateTransformPath(progRenderer.transform, avatarRoot.transform);
+                var activeB = EditorCurveBinding.FloatCurve(rel, typeof(GameObject), "m_IsActive");
+                AnimationUtility.SetEditorCurve(locked0Clip, activeB, curveOn);
+                AnimationUtility.SetEditorCurve(locked1Clip, activeB, curveOn);
+                AnimationUtility.SetEditorCurve(unlockedClip, activeB, curveOff);
+
+                var progB = EditorCurveBinding.FloatCurve(rel, progRenderer.GetType(), "material._OasProgress");
+                AnimationUtility.SetEditorCurve(locked0Clip, progB, curveOff);
+                AnimationUtility.SetEditorCurve(locked1Clip, progB, curveOn);
+                AnimationUtility.SetEditorCurve(unlockedClip, progB, curveOn);
+            }
+
+            var progTree = new BlendTree
+            {
+                name = "OAS_Progress1D",
+                blendType = BlendTreeType.Simple1D,
+                blendParameter = progParamName,
+                useAutomaticThresholds = false
+            };
+            progTree.AddChild(locked0Clip, 0.0f);
+            progTree.AddChild(locked1Clip, 1.0f);
+
+            var sm = new AnimatorStateMachine { name = "OAS_FallbackPresentation" };
+            var lockedState = sm.AddState("LockedOrLoading");
+            lockedState.motion = progTree;
+            lockedState.writeDefaultValues = false;
+
+            var unlockedState = sm.AddState("Unlocked");
+            unlockedState.motion = unlockedClip;
+            unlockedState.writeDefaultValues = false;
+            sm.defaultState = lockedState;
+
+            var toUnlocked = lockedState.AddTransition(unlockedState);
+            toUnlocked.hasExitTime = false;
+            toUnlocked.duration = 0f;
+            toUnlocked.canTransitionToSelf = false;
+            toUnlocked.AddCondition(AnimatorConditionMode.Greater, 0.98f, progParamName);
+
+            var toLocked = unlockedState.AddTransition(lockedState);
+            toLocked.hasExitTime = false;
+            toLocked.duration = 0f;
+            toLocked.canTransitionToSelf = false;
+            toLocked.AddCondition(AnimatorConditionMode.Less, 0.50f, progParamName);
+
+            fxController.AddLayer(new AnimatorControllerLayer
+            {
+                name = "OAS_FallbackPresentation",
+                defaultWeight = 1.0f,
+                stateMachine = sm
+            });
         }
 
         private static void ExecuteOfflineLut(
@@ -199,6 +343,13 @@ namespace OpenAvatarShield.Editor
                 ? UnityEngine.Object.Instantiate(descriptor.expressionParameters)
                 : ScriptableObject.CreateInstance<VRCExpressionParameters>();
             exprParams.name = (descriptor.expressionParameters != null ? descriptor.expressionParameters.name : "OAS_Params") + "_OAS";
+
+            bool useFallbackPresentation = state.Options.lockedMode == LockedPresentationMode.FallbackAndProgressBar;
+            string progParamName = prefix + "Prog";
+            if (useFallbackPresentation)
+            {
+                nameSet.Add(progParamName);
+            }
 
             var list = new List<VRCExpressionParameters.Parameter>();
             if (exprParams.parameters != null)

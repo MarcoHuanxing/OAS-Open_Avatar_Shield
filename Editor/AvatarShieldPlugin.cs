@@ -42,6 +42,12 @@ namespace OpenAvatarShield.Editor
                     {
                         enabled = src.enabled,
                         mode = src.mode,
+                        lockedMode = src.lockedMode,
+                        fallbackReplacementObject = src.fallbackReplacementObject,
+                        autoCreateProgressBar = src.autoCreateProgressBar,
+                        customProgressBarRenderer = src.customProgressBarRenderer,
+                        progressBarLocalOffset = src.progressBarLocalOffset,
+                        progressBarSize = src.progressBarSize,
                         bindBlueprintId = src.bindBlueprintId,
                         overrideBlueprintId = src.overrideBlueprintId,
                         customSalt = src.customSalt,
@@ -54,13 +60,35 @@ namespace OpenAvatarShield.Editor
                         rigidVerticesOnly = src.rigidVerticesOnly,
                         metadataUvChannel = src.metadataUvChannel,
                         includeStaticMeshRenderers = src.includeStaticMeshRenderers,
+                        encryptMainTextures = src.encryptMainTextures,
                         autoAdaptLilToon = src.autoAdaptLilToon,
                         autoSwapUnsupportedShaders = src.autoSwapUnsupportedShaders,
+                        enableMemeNameObfuscation = src.enableMemeNameObfuscation,
+                        memeTokensCsv = src.memeTokensCsv,
+                        memeNameTokenLength = src.memeNameTokenLength,
+                        preserveMmdBlendShapes = src.preserveMmdBlendShapes,
+                        preserveBaseVisemeAndEyelidBlendShapes = src.preserveBaseVisemeAndEyelidBlendShapes,
+                        preserveMmdBodyObject = src.preserveMmdBodyObject,
+                        memeObfuscateBlendShapes = src.memeObfuscateBlendShapes,
+                        memeObfuscateNonBoneObjects = src.memeObfuscateNonBoneObjects,
+                        memeObfuscateAssetNames = src.memeObfuscateAssetNames,
                         injectFxLayer = src.injectFxLayer,
                         keyParameterName = src.keyParameterName,
                         randomizeParameterNames = src.randomizeParameterNames,
                         excludedRenderers = src.excludedRenderers ?? Array.Empty<Renderer>()
                     };
+
+                    if (state.Options.fallbackReplacementObject != null)
+                    {
+                        foreach (var r in state.Options.fallbackReplacementObject.GetComponentsInChildren<Renderer>(true))
+                        {
+                            state.ExcludedRenderers.Add(r);
+                        }
+                    }
+                    if (state.Options.customProgressBarRenderer != null)
+                    {
+                        state.ExcludedRenderers.Add(state.Options.customProgressBarRenderer);
+                    }
 
                     if (state.Options.excludedRenderers != null)
                     {
@@ -102,7 +130,9 @@ namespace OpenAvatarShield.Editor
                 .AfterPlugin("com.d4rkpl4y3r.avatar-optimizer")
                 .Run(MeshScramblePass.Instance)
                 .Then.Run(MaterialPatchPass.Instance)
+                .Then.Run(TextureScramblePass.Instance)
                 .Then.Run(AnimatorKeyPass.Instance)
+                .Then.Run(MemeNameObfuscatePass.Instance)
                 .Then.Run("Log OpenAvatarShield Build Summary", ctx =>
                 {
                     var state = ctx.GetState<ShieldBuildContext>();
@@ -113,11 +143,17 @@ namespace OpenAvatarShield.Editor
 
                     if (state.Mode == ShieldMode.OscDualSymmetric)
                     {
+                        int syncBits = 0;
+                        if (state.Options.injectFxLayer && state.ProtectedRenderers.Count > 0)
+                        {
+                            syncBits = state.Options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? 72 : 64;
+                        }
                         Debug.Log(
-                            $"[OpenAvatarShield v0.2 OSC-XTEA] Protected {state.ScrambledMeshCount} mesh(es) ({state.ScrambledVertexCount} vertices), " +
+                            $"[OpenAvatarShield v0.3 OSC-XTEA] Protected {state.ScrambledMeshCount} mesh(es) ({state.ScrambledVertexCount} vertices), " +
+                            $"encrypted {state.EncryptedTextureCount} texture(s), meme-renamed {state.MemeRenamedBlendShapes} blendshape(s)/{state.MemeRenamedObjects} obj(s), " +
                             $"skipped {state.SkippedRendererCount} incompatible renderer(s) | " +
                             $"Blueprint='{state.EffectiveBlueprintId}', 56-bit Key stored ONLY in '{state.VaultSavedPath}', " +
-                            $"Sync Cost={(state.Options.injectFxLayer && state.ProtectedRenderers.Count > 0 ? "64/256 bits (8 Floats)" : "0/256 bits")}, CRTs=0, LUTs=0.");
+                            $"Sync Cost={syncBits}/256 bits, CRTs=0, LUTs=0.");
                     }
                     else
                     {

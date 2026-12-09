@@ -1,11 +1,14 @@
-# OpenAvatarShield (`develop` · `v0.2.0-dev`)
+# OpenAvatarShield (`develop` · `v0.3.0-dev`)
 
-**零 CRT、零 LUT 贴图、非破坏式、MIT 开源的 VRChat NDMF 双对称加密 + OSC 密钥注入框架。**
+**零 CRT、零 LUT 贴图、非破坏式、MIT 开源的 VRChat NDMF 双对称加密 + Windows OSC 桌面助手框架。**
 
-`v0.2.0-dev` 在保留 `v0.1.0` 离线 LUT 兼容模式的同时，新增旗舰模式 **`OscDualSymmetric`**：
-- **密文与密钥彻底物理隔离**：上传至 VRChat 的 `.vrca` 文件内**不存任何解锁密钥**（`defaultValue = 0`、`saved = false`，无任何硬编码对比条件）。
-- **运行时真 `blueprintId` 校验**：配套零依赖 OSC 伴侣程序监听 VRChat UDP `9001` 端口的 `/avatar/change` 广播，仅当实时蓝图 ID 与本地认证加密密钥库匹配时，才通过 UDP `9000` 注入 56-bit 密钥。
-- **零显存与极简 Animator**：内层采用 HLSL SM 4.0 原生 16 轮 **XTEA-64/128** 分组密码实时计算 TBN 顶点偏移，**0 张 CRT、0 张 LUT 贴图（0 KB 额外显存）、FX 仅 1 层 1 状态 0 转移 0 ParameterDriver**，本地与远端玩家 100% 同步。
+`v0.3.0-dev` 核心特性：
+- **双对称加密与 56-bit 密钥物理隔离**：`.vrca` 内不存任何解锁密钥（0 CRT、0 LUT 贴图、FX 1 层 1 状态透传）。
+- **Windows 原生桌面 GUI（`Companion/启动OSC助手.bat`）**：零第三方依赖暗色 `tkinter/ttk` 窗体，一键加载 `vault.oas.json`、一键解锁/上锁、实时进度条动画、以及基于 VRChat REST API `isFriend` + `output_log_*.txt` 进出房监听的 **「仅好友可见」守卫**。
+- **未解密双展示形态**：支持默认的 **崩碎网格态（`ShatteredMesh`）**，或切换为 **替代模型 + 浮动程序化解密进度条（`FallbackAndProgressBar`）**（解锁时 OSC 平滑推进 `0% → 100%`）。
+- **0-CRT 分块贴图加密（可选）**：基于 4 轮 8-bit 平衡 Feistel 双射的 `16×16` 贴图洗牌 + 每块 6 向 RGB 通道置乱 + `tex2Dgrad` 无缝还原，0 CRT、0 LUT。
+- **「棍木」整活名称混淆（可选）**：将非关键对象、资产与自定义形态键替换为 `棍木木棍棍木...` 混合字符串，同时**严格保留全部 100+ MMD 形态键、VRChat 基础口型/眨眼形态键、MMD `Body` 与 Humanoid 骨骼**并自动重写动画曲线。
+- **`lilToon` 零手改自动附带组件**：一键生成 10 种原版 `lilToon` 变体，保留全部 700+ 属性与原版 Inspector。
 
 ---
 
@@ -53,23 +56,23 @@ flowchart LR
    - 若使用非 `lilToon` 材质，可切换为内置 **`OpenAvatarShield/Toon (OSC XTEA)`** 或按 [接入指南](Shaders/Templates/lilToon_Integration_Guide.md) 一行接入。
 5. 正常上传 Avatar：NDMF 会自动生成随机 56-bit 密钥并写入项目根目录外的 `OpenAvatarShieldVault/vault.oas.json`（强制拒绝写入 `Assets/`）。
 
-### 2. 运行零依赖 OSC 伴侣程序（VRChat 开启 OSC）
-```bash
-python3 Companion/oas_osc_companion.py --vault OpenAvatarShieldVault/vault.oas.json
-```
-- 切换至已授权模型时自动通过 `/avatar/change` 校验蓝图 ID 并解锁；
-- 控制台支持实时输入 `lock`（在公共房一键锁定隐藏模型）、`unlock`、`status`、`quit`。
+### 2. 运行 Windows 原生 OSC 桌面助手（VRChat 开启 OSC）
+- **Windows 推荐（双击启动原生桌面 GUI）**：直接双击 `Companion\启动OSC助手.bat`，或运行：
+  ```powershell
+  python Companion\oas_osc_ui.py
+  ```
+- **命令行/无桌面环境**：`python3 Companion/oas_osc_ui.py --web`（本地 Web 仪表盘）或 `python3 Companion/oas_osc_companion.py --vault OpenAvatarShieldVault/vault.oas.json`。
+- 切换至已授权模型时自动通过 `/avatar/change` 校验蓝图 ID、推进进度条并解锁；可在「好友可见」页导入 VRChat Friends API JSON 或维护本地白名单开启自动上锁。
 
 ---
 
 ## 自动化验证测试
 
 ```bash
-# v0.1 离线 LUT 回归测试
-python3 Tests~/verify_math_roundtrip.py
-
-# v0.2 双对称加密 + 真实 UDP OSC 环回 + 56-bit XTEA 雪崩 & LBS 精度测试
-python3 Tests~/verify_osc_dual_symmetric.py
+python3 Tests~/verify_math_roundtrip.py       # v0.1 离线 LUT 回归
+python3 Tests~/verify_osc_dual_symmetric.py   # v0.2 双对称 + UDP OSC 环回 + 56-bit 雪崩
+python3 Tests~/verify_liltoon_adapter.py      # lilToon 无损附带适配 + UV3/UV4 校验
+python3 Tests~/verify_v03_features.py         # v0.3 Feistel 贴图 + 棍木 MMD 保留 + isFriend + UI 校验
 ```
 
 ---

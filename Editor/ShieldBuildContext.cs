@@ -22,7 +22,7 @@ namespace OpenAvatarShield.Editor
         public string ResolvedKeyParamName { get; set; }
         public string[] ResolvedBitParamNames { get; set; }
 
-        // Mode = OscDualSymmetric (v0.2)
+        // Mode = OscDualSymmetric (v0.2/v0.3)
         public byte[] OscKeyLimbs { get; set; }       // 8 x 7-bit limbs [0..127] — NEVER serialized into .vrca!
         public uint OscSaltLo { get; set; }           // Public 24-bit salt
         public uint OscSaltHi { get; set; }           // Public 24-bit salt
@@ -32,6 +32,7 @@ namespace OpenAvatarShield.Editor
         public uint XteaK3 { get; set; }
         public string ResolvedOscParamPrefix { get; set; }
         public string VaultSavedPath { get; set; }
+        public GameObject AutoCreatedProgressBarObject { get; set; }
 
         public HashSet<Renderer> ExcludedRenderers { get; } = new HashSet<Renderer>();
         public HashSet<Renderer> ProtectedRenderers { get; } = new HashSet<Renderer>();
@@ -39,6 +40,9 @@ namespace OpenAvatarShield.Editor
 
         public int ScrambledMeshCount { get; set; }
         public int ScrambledVertexCount { get; set; }
+        public int EncryptedTextureCount { get; set; }
+        public int MemeRenamedBlendShapes { get; set; }
+        public int MemeRenamedObjects { get; set; }
         public int SkippedRendererCount { get; set; }
     }
 }

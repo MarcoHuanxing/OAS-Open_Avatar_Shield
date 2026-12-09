@@ -32,6 +32,7 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
         _OasSaltLo ("OAS Public Salt Lo (24-bit)", Float) = 0
         _OasSaltHi ("OAS Public Salt Hi (24-bit)", Float) = 0
         _OasAmplitudeScale ("OAS Amplitude Scale", Float) = 1.0
+        _OasTexEncrypted ("OAS Texture Encrypted", Float) = 0
     }
 
     SubShader
@@ -63,9 +64,12 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
             #include "Lighting.cginc"
             #include "AutoLight.cginc"
             #include "Include/OpenAvatarShieldOsc.hlsl"
+            #include "Include/OpenAvatarShieldTex.hlsl"
 
             sampler2D _MainTex;
             float4 _MainTex_ST;
+            float4 _MainTex_TexelSize;
+            float _OasTexEncrypted;
             fixed4 _Color;
 
             fixed4 _ShadeColor;
@@ -121,7 +125,10 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
 
             fixed4 frag(v2f i) : SV_Target
             {
-                fixed4 albedo = tex2D(_MainTex, i.uv) * _Color;
+                fixed4 albedo = OasSampleEncryptedTex2D(
+                    _MainTex, _MainTex_TexelSize, i.uv, _OasTexEncrypted,
+                    _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,
+                    _OasSaltLo, _OasSaltHi) * _Color;
                 float3 N = normalize(i.worldN);
                 float3 L = normalize(UnityWorldSpaceLightDir(i.worldPos));
                 float3 V = normalize(UnityWorldSpaceViewDir(i.worldPos));
@@ -165,9 +172,12 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
             #include "Lighting.cginc"
             #include "AutoLight.cginc"
             #include "Include/OpenAvatarShieldOsc.hlsl"
+            #include "Include/OpenAvatarShieldTex.hlsl"
 
             sampler2D _MainTex;
             float4 _MainTex_ST;
+            float4 _MainTex_TexelSize;
+            float _OasTexEncrypted;
             fixed4 _Color;
             float _ShadeShift;
             float _ShadeToony;
@@ -213,7 +223,10 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
 
             fixed4 frag(v2f i) : SV_Target
             {
-                fixed4 albedo = tex2D(_MainTex, i.uv) * _Color;
+                fixed4 albedo = OasSampleEncryptedTex2D(
+                    _MainTex, _MainTex_TexelSize, i.uv, _OasTexEncrypted,
+                    _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,
+                    _OasSaltLo, _OasSaltHi) * _Color;
                 float3 N = normalize(i.worldN);
                 float3 L = normalize(UnityWorldSpaceLightDir(i.worldPos));
                 float atten = LIGHT_ATTENUATION(i);

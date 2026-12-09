@@ -18,7 +18,7 @@ namespace OpenAvatarShield.Editor.Inspector
 
             serializedObject.Update();
 
-            EditorGUILayout.LabelField("OpenAvatarShield v0.2-dev (MIT · Zero-CRT NDMF)", EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("OpenAvatarShield v0.3-dev (MIT · Zero-CRT NDMF)", EditorStyles.boldLabel);
 
             string bpId = AvatarShieldPlugin.ResolveBlueprintId(config.gameObject, config.options);
             ShieldMode mode = config.options.mode;
@@ -52,14 +52,26 @@ namespace OpenAvatarShield.Editor.Inspector
 
             if (mode == ShieldMode.OscDualSymmetric)
             {
+                int syncBits = config.options.injectFxLayer
+                    ? (config.options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? 72 : 64)
+                    : 0;
                 string statusText =
                     $"当前模式: OscDualSymmetric（双对称加密 · 56-bit OSC 密钥不入包）\n" +
+                    $"未解密形态: {(config.options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? "替代模型 + 浮动进度条" : "崩碎网格态")}\n" +
                     $"Blueprint ID (运行时由 /avatar/change 校验): {bpId}\n" +
-                    $"同步参数开销: {(config.options.injectFxLayer ? "64 / 256 bits (8 Synced Floats, 1 FX 状态, 0 转移)" : "0 / 256 bits")}\n" +
+                    $"同步参数开销: {syncBits} / 256 bits | 0-CRT 贴图加密: {(config.options.encryptMainTextures ? "已开启" : "关闭")}\n" +
                     $"CRT / LUT 显存开销: 0 CRTs · 0 LUTs (0 KB 额外显存)\n" +
                     $"兼容渲染器: {compatibleCount} / {totalRenderers}";
 
                 EditorGUILayout.HelpBox(statusText, compatibleCount > 0 ? MessageType.Info : MessageType.Warning);
+
+                if (config.options.enableMemeNameObfuscation)
+                {
+                    var sampleGen = new MemeNameObfuscatePass.MemeNameGenerator(0x47554E4D55UL, config.options.memeTokensCsv, config.options.memeNameTokenLength);
+                    EditorGUILayout.HelpBox(
+                        $"整活字符串预览 (保留 MMD 与基础形态键): {sampleGen.NextUnique()} / {sampleGen.NextUnique()}",
+                        MessageType.None);
+                }
 
                 // Password-masked EditorPrefs passphrase helper (never serialized into scene/prefab)
                 EditorGUILayout.Space(2);

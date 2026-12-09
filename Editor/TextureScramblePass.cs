@@ -1,0 +1,188 @@
+using System.Collections.Generic;
+using nadena.dev.ndmf;
+using OpenAvatarShield.Runtime;
+using UnityEngine;
+
+namespace OpenAvatarShield.Editor
+{
+    /// <summary>
+    /// Zero-CRT 16x16 Feistel tile shuffle + per-tile 6-way RGB channel permutation on _MainTex.
+    /// Runs ONLY in OscDualSymmetric mode when encryptMainTextures is enabled, and ONLY on cloned
+    /// materials whose shaders declare _OasTexEncrypted (so stock/companion lilToon materials are
+    /// never broken). Uses non-destructive GPU blit readback so source texture assets are untouched.
+    /// </summary>
+    internal sealed class TextureScramblePass : Pass<TextureScramblePass>
+    {
+        public const string TexEncryptedPropertyName = "_OasTexEncrypted";
+        public const string MainTexPropertyName = "_MainTex";
+
+        public override string DisplayName => "OpenAvatarShield: 0-CRT Feistel Texture Encryption";
+
+        protected override void Execute(BuildContext context)
+        {
+            var state = context.GetState<ShieldBuildContext>();
+            if (!state.Enabled || state.Options == null || state.Mode != ShieldMode.OscDualSymmetric)
+            {
+                return;
+            }
+            if (!state.Options.encryptMainTextures || state.ClonedMaterials.Count == 0)
+            {
+                return;
+            }
+
+            var encryptedBySource = new Dictionary<Texture2D, Texture2D>();
+
+            foreach (var mat in state.ClonedMaterials.Values)
+            {
+                if (mat == null || !mat.HasProperty(TexEncryptedPropertyName) || !mat.HasProperty(MainTexPropertyName))
+                {
+                    continue;
+                }
+
+                Texture2D srcTex = mat.GetTexture(MainTexPropertyName) as Texture2D;
+                if (srcTex == null)
+                {
+                    mat.SetFloat(TexEncryptedPropertyName, 0f);
+                    continue;
+                }
+
+                if (srcTex.width < 64 || srcTex.height < 64 || (srcTex.width % 16) != 0 || (srcTex.height % 16) != 0)
+                {
+                    Debug.LogWarning(
+                        $"[OpenAvatarShield] Skipping texture encryption for '{srcTex.name}' ({srcTex.width}x{srcTex.height}): " +
+                        "dimensions must be multiples of 16 and >= 64.");
+                    mat.SetFloat(TexEncryptedPropertyName, 0f);
+                    continue;
+                }
+
+                if (!encryptedBySource.TryGetValue(srcTex, out Texture2D encTex))
+                {
+                    encTex = EncryptTexture2D(srcTex, state.XteaK0, state.XteaK1, state.XteaK2, state.XteaK3);
+                    encryptedBySource[srcTex] = encTex;
+                    state.EncryptedTextureCount++;
+                }
+
+                mat.SetTexture(MainTexPropertyName, encTex);
+                mat.SetFloat(TexEncryptedPropertyName, 1.0f);
+            }
+        }
+
+        internal static uint Feistel8(uint tileIdx, uint k0, uint k1, uint k2, uint k3)
+        {
+            uint L = (tileIdx >> 4) & 15u;
+            uint R = tileIdx & 15u;
+
+            for (int r = 0; r < 4; r++)
+            {
+                uint rk = SelectKey(k0, k1, k2, k3, (uint)r);
+                uint f = (((R * 11u + 5u) ^ (rk >> (r * 5))) + ((rk >> (r * 3 + 7)) & 15u)) & 15u;
+                uint nextR = (L ^ f) & 15u;
+                L = R;
+                R = nextR;
+            }
+
+            return (L << 4) | R;
+        }
+
+        internal static Color32 PermuteRgb(Color32 c, uint p)
+        {
+            switch (p)
+            {
+                case 1u: return new Color32(c.r, c.b, c.g, c.a);
+                case 2u: return new Color32(c.g, c.r, c.b, c.a);
+                case 3u: return new Color32(c.g, c.b, c.r, c.a);
+                case 4u: return new Color32(c.b, c.r, c.g, c.a);
+                case 5u: return new Color32(c.b, c.g, c.r, c.a);
+                default: return c;
+            }
+        }
+
+        private static Texture2D EncryptTexture2D(Texture2D src, uint k0, uint k1, uint k2, uint k3)
+        {
+            int w = src.width;
+            int h = src.height;
+            Color32[] srcPixels = ReadPixelsNonDestructive(src);
+            var dstPixels = new Color32[w * h];
+
+            int tileW = w / 16;
+            int tileH = h / 16;
+
+            for (int ty = 0; ty < 16; ty++)
+            {
+                for (int tx = 0; tx < 16; tx++)
+                {
+                    uint origIdx = (uint)((ty << 4) | tx);
+                    uint dstIdx = Feistel8(origIdx, k0, k1, k2, k3);
+                    int dstTx = (int)(dstIdx & 15u);
+                    int dstTy = (int)(dstIdx >> 4);
+                    uint cPerm = (k0 ^ k1 ^ (origIdx * 73u)) % 6u;
+
+                    int srcBaseX = tx * tileW;
+                    int srcBaseY = ty * tileH;
+                    int dstBaseX = dstTx * tileW;
+                    int dstBaseY = dstTy * tileH;
+
+                    for (int py = 0; py < tileH; py++)
+                    {
+                        int srcRow = (srcBaseY + py) * w + srcBaseX;
+                        int dstRow = (dstBaseY + py) * w + dstBaseX;
+                        for (int px = 0; px < tileW; px++)
+                        {
+                            dstPixels[dstRow + px] = PermuteRgb(srcPixels[srcRow + px], cPerm);
+                        }
+                    }
+                }
+            }
+
+            var outTex = new Texture2D(w, h, TextureFormat.RGBA32, mipChain: true, linear: false)
+            {
+                name = src.name + "_OAS_Tex",
+                wrapMode = src.wrapMode,
+                filterMode = src.filterMode,
+                anisoLevel = src.anisoLevel
+            };
+            outTex.SetPixels32(dstPixels);
+            outTex.Apply(updateMipmaps: true, makeNoLongerReadable: true);
+            return outTex;
+        }
+
+        private static Color32[] ReadPixelsNonDestructive(Texture2D src)
+        {
+            if (src.isReadable)
+            {
+                return src.GetPixels32();
+            }
+
+            RenderTexture prev = RenderTexture.active;
+            RenderTexture rt = RenderTexture.GetTemporary(
+                src.width, src.height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            try
+            {
+                Graphics.Blit(src, rt);
+                RenderTexture.active = rt;
+                var tmp = new Texture2D(src.width, src.height, TextureFormat.RGBA32, mipChain: false, linear: false);
+                tmp.ReadPixels(new Rect(0, 0, src.width, src.height), 0, 0);
+                tmp.Apply(updateMipmaps: false, makeNoLongerReadable: false);
+                Color32[] pixels = tmp.GetPixels32();
+                Object.DestroyImmediate(tmp);
+                return pixels;
+            }
+            finally
+            {
+                RenderTexture.active = prev;
+                RenderTexture.ReleaseTemporary(rt);
+            }
+        }
+
+        private static uint SelectKey(uint k0, uint k1, uint k2, uint k3, uint idx)
+        {
+            switch (idx & 3u)
+            {
+                case 0u: return k0;
+                case 1u: return k1;
+                case 2u: return k2;
+                default: return k3;
+            }
+        }
+    }
+}

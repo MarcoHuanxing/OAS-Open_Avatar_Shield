@@ -39,7 +39,7 @@ namespace OpenAvatarShield.Editor
 
             foreach (var renderer in state.ProtectedRenderers)
             {
-                if (renderer == null)
+                if (renderer == null || state.IsExcludedRenderer(renderer))
                 {
                     continue;
                 }
@@ -69,6 +69,13 @@ namespace OpenAvatarShield.Editor
                         {
                             if (state.Options.autoAdaptLilToon && LilToonAdapter.IsStockLilToonShader(clone.shader))
                             {
+                                if (!LilToonAdapter.HasGeneratedCompanionShader(state.Mode))
+                                {
+                                    Debug.LogWarning(
+                                        "[OpenAvatarShield] lilToon 附带着色器尚未生成或仍为旧版 V1（不支持 UsePass/ltspass_* 实机解密）。" +
+                                        "请退出运行模式后，在 Inspector 里点击「生成 / 刷新 lilToon 附带着色器」升级到 V2！");
+                                }
+
                                 Shader lilCompanion = LilToonAdapter.TryResolveCompanionShader(clone.shader, state.Mode, allowGenerate: false);
                                 if (lilCompanion != null)
                                 {
@@ -90,6 +97,11 @@ namespace OpenAvatarShield.Editor
                             }
                         }
 
+                        // Raw Unity Play Mode does not execute VRCAvatarDescriptor FX unless Gesture Manager runs.
+                        // When allowPlayModeLocalUnlock is checked during Play Mode (NEVER during VRCSDK Edit-Mode upload),
+                        // bind the ephemeral Play Mode key directly so preview decrypts immediately!
+                        bool playModeDirectUnlock = state.IsPlayMode && state.Options.allowPlayModeLocalUnlock;
+
                         if (state.Mode == ShieldMode.OscDualSymmetric)
                         {
                             if (clone.HasProperty(MeshScramblePass.OscSaltLoPropertyName))
@@ -105,8 +117,8 @@ namespace OpenAvatarShield.Editor
                                 string keyProp = MeshScramblePass.KeyPropertyName + b;
                                 if (clone.HasProperty(keyProp))
                                 {
-                                    // Always locked (0) in material; unlocked at runtime via OSC!
-                                    clone.SetFloat(keyProp, 0f);
+                                    // ALWAYS 0 in upload builds; ephemeral Play Mode key only when Play Mode preview is enabled!
+                                    clone.SetFloat(keyProp, playModeDirectUnlock ? (float)state.OscKeyLimbs[b] : 0f);
                                 }
                             }
                         }
@@ -118,7 +130,7 @@ namespace OpenAvatarShield.Editor
                             }
                             if (clone.HasProperty(MeshScramblePass.KeyPropertyName))
                             {
-                                clone.SetFloat(MeshScramblePass.KeyPropertyName, 0f);
+                                clone.SetFloat(MeshScramblePass.KeyPropertyName, playModeDirectUnlock ? (float)state.Secrets.TargetKey : 0f);
                             }
                         }
 

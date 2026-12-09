@@ -257,7 +257,11 @@ namespace OpenAvatarShield.Editor
                 }
             }
 
-            GameObject fallbackGo = state.Options.fallbackReplacementObject;
+            GameObject fallbackGo = state.ActiveFallbackObject ?? state.Options.fallbackReplacementObject;
+            if (fallbackGo != null && fallbackGo.transform.IsChildOf(avatarRoot.transform))
+            {
+                fallbackGo.SetActive(!playModePreview);
+            }
 
             var locked0Clip = new AnimationClip { name = "OAS_Fallback_Prog0" };
             var locked1Clip = new AnimationClip { name = "OAS_Fallback_Prog1" };

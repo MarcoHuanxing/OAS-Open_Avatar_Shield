@@ -50,8 +50,11 @@ namespace OpenAvatarShield.Runtime
         [Tooltip("Choose whether locked state shows the shattered mesh or swaps to a fallback model + unlock progress bar.")]
         public LockedPresentationMode lockedMode = LockedPresentationMode.ShatteredMesh;
 
-        [Tooltip("Optional stand-in GameObject (under Avatar root) displayed while locked in FallbackAndProgressBar mode.")]
+        [Tooltip("Optional stand-in GameObject (Avatar child or Project Prefab/FBX) displayed while locked in FallbackAndProgressBar mode. Always excluded from mesh scrambling.")]
         public GameObject fallbackReplacementObject = null;
+
+        [Tooltip("When lockedMode = FallbackAndProgressBar and fallbackReplacementObject is empty, automatically use VRChat SDK's default Robot (or a built-in procedural mini robot). Always excluded from mesh scrambling.")]
+        public bool useDefaultVrcRobotFallback = true;
 
         [Tooltip("Automatically create a floating procedural progress bar quad above the avatar when lockedMode = FallbackAndProgressBar.")]
         public bool autoCreateProgressBar = true;

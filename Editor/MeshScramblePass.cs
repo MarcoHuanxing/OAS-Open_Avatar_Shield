@@ -35,6 +35,10 @@ namespace OpenAvatarShield.Editor
                 return;
             }
 
+            // Prepare fallback stand-in model (VRC default Robot / prefab / scene child) AFTER AAO/MA/TTT
+            // and register ALL its Renderers as excluded BEFORE scrambling any meshes!
+            FallbackRobotBuilder.PrepareFallbackObject(context, state);
+
             var options = state.Options;
             int uvChannel = Mathf.Clamp(options.metadataUvChannel, 2, 7);
 
@@ -42,7 +46,7 @@ namespace OpenAvatarShield.Editor
             var smrs = context.AvatarRootObject.GetComponentsInChildren<SkinnedMeshRenderer>(includeInactive: true);
             foreach (var smr in smrs)
             {
-                if (smr == null || smr.sharedMesh == null || state.ExcludedRenderers.Contains(smr))
+                if (smr == null || smr.sharedMesh == null || state.IsExcludedRenderer(smr))
                 {
                     continue;
                 }
@@ -89,7 +93,7 @@ namespace OpenAvatarShield.Editor
                 var mrs = context.AvatarRootObject.GetComponentsInChildren<MeshRenderer>(includeInactive: true);
                 foreach (var mr in mrs)
                 {
-                    if (mr == null || state.ExcludedRenderers.Contains(mr))
+                    if (mr == null || state.IsExcludedRenderer(mr))
                     {
                         continue;
                     }

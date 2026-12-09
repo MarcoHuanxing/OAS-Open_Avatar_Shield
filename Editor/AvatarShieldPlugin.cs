@@ -44,6 +44,7 @@ namespace OpenAvatarShield.Editor
                         mode = src.mode,
                         lockedMode = src.lockedMode,
                         fallbackReplacementObject = src.fallbackReplacementObject,
+                        useDefaultVrcRobotFallback = src.useDefaultVrcRobotFallback,
                         autoCreateProgressBar = src.autoCreateProgressBar,
                         customProgressBarRenderer = src.customProgressBarRenderer,
                         progressBarLocalOffset = src.progressBarLocalOffset,
@@ -80,17 +81,21 @@ namespace OpenAvatarShield.Editor
 
                     if (state.Options.fallbackReplacementObject != null)
                     {
-                        if (state.Options.fallbackReplacementObject.transform.IsChildOf(ctx.AvatarRootObject.transform))
+                        var fb = state.Options.fallbackReplacementObject;
+                        bool isChild = fb.scene.IsValid() && fb.transform.IsChildOf(ctx.AvatarRootObject.transform);
+                        bool isAsset = !fb.scene.IsValid() || PrefabUtility.IsPartOfPrefabAsset(fb);
+                        if (isChild)
                         {
-                            foreach (var r in state.Options.fallbackReplacementObject.GetComponentsInChildren<Renderer>(true))
+                            state.ActiveFallbackObject = fb;
+                            foreach (var r in fb.GetComponentsInChildren<Renderer>(true))
                             {
                                 state.ExcludedRenderers.Add(r);
                             }
                         }
-                        else
+                        else if (!isAsset)
                         {
                             Debug.LogWarning(
-                                $"[OpenAvatarShield] 替代模型对象 '{state.Options.fallbackReplacementObject.name}' 不是当前 Avatar 的子物体，已忽略。请将其拖入 Avatar 根节点下。");
+                                $"[OpenAvatarShield] 替代模型对象 '{fb.name}' 不是当前 Avatar 的子物体（也不是工程预制体），已忽略。请将其拖入 Avatar 根节点下或直接拖入 Project 里的 Prefab/FBX。");
                             state.Options.fallbackReplacementObject = null;
                         }
                     }

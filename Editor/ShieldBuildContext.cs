@@ -33,11 +33,45 @@ namespace OpenAvatarShield.Editor
         public uint XteaK3 { get; set; }
         public string ResolvedOscParamPrefix { get; set; }
         public string VaultSavedPath { get; set; }
+        public GameObject ActiveFallbackObject { get; set; }
         public GameObject AutoCreatedProgressBarObject { get; set; }
 
         public HashSet<Renderer> ExcludedRenderers { get; } = new HashSet<Renderer>();
         public HashSet<Renderer> ProtectedRenderers { get; } = new HashSet<Renderer>();
         public Dictionary<Material, Material> ClonedMaterials { get; } = new Dictionary<Material, Material>();
+
+        public bool IsExcludedRenderer(Renderer renderer)
+        {
+            if (renderer == null)
+            {
+                return true;
+            }
+            if (ExcludedRenderers.Contains(renderer))
+            {
+                return true;
+            }
+            Transform tf = renderer.transform;
+            if (ActiveFallbackObject != null && tf.IsChildOf(ActiveFallbackObject.transform))
+            {
+                return true;
+            }
+            if (Options != null && Options.fallbackReplacementObject != null &&
+                Options.fallbackReplacementObject.scene.IsValid() &&
+                tf.IsChildOf(Options.fallbackReplacementObject.transform))
+            {
+                return true;
+            }
+            if (AutoCreatedProgressBarObject != null && tf.IsChildOf(AutoCreatedProgressBarObject.transform))
+            {
+                return true;
+            }
+            if (Options != null && Options.customProgressBarRenderer != null &&
+                tf.IsChildOf(Options.customProgressBarRenderer.transform))
+            {
+                return true;
+            }
+            return false;
+        }
 
         public int ScrambledMeshCount { get; set; }
         public int ScrambledVertexCount { get; set; }

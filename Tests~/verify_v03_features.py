@@ -351,7 +351,14 @@ def test_static_v03_repo() -> None:
     bat = (REPO_ROOT / "Companion/启动OSC助手.bat").read_text(encoding="utf-8")
     assert "oas_osc_ui.py" in bat
 
-    print("[PASS] Test 5 (Static v0.3 repo sanity): Feistel HLSL, ProgressBar shader & Windows .bat launcher verified")
+    fb_cs = (REPO_ROOT / "Editor/FallbackRobotBuilder.cs").read_text(encoding="utf-8")
+    assert "FindVrcDefaultRobotAssetPath" in fb_cs and "PrepareFallbackObject" in fb_cs
+    msp_cs = (REPO_ROOT / "Editor/MeshScramblePass.cs").read_text(encoding="utf-8")
+    assert "FallbackRobotBuilder.PrepareFallbackObject" in msp_cs and "IsExcludedRenderer" in msp_cs
+    meme_cs = (REPO_ROOT / "Editor/MemeNameObfuscatePass.cs").read_text(encoding="utf-8")
+    assert "IsExcludedRenderer" in meme_cs and "AddSubtreeTransforms" in meme_cs
+
+    print("[PASS] Test 5 (Static v0.3 repo sanity): Feistel HLSL, ProgressBar, FallbackRobot exclusion & Windows .bat verified")
 
 
 def main() -> int:

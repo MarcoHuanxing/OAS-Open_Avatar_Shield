@@ -169,7 +169,7 @@ namespace OpenAvatarShield.Editor
             var smrs = avatarRoot.GetComponentsInChildren<SkinnedMeshRenderer>(includeInactive: true);
             foreach (var smr in smrs)
             {
-                if (smr == null || smr.sharedMesh == null || smr.sharedMesh.blendShapeCount == 0)
+                if (smr == null || smr.sharedMesh == null || smr.sharedMesh.blendShapeCount == 0 || state.IsExcludedRenderer(smr))
                 {
                     continue;
                 }
@@ -264,19 +264,11 @@ namespace OpenAvatarShield.Editor
                 }
             }
 
-            // Protect fallback / progress bar objects
-            if (options.fallbackReplacementObject != null)
-            {
-                protectedTransforms.Add(options.fallbackReplacementObject.transform);
-            }
-            if (options.customProgressBarRenderer != null)
-            {
-                protectedTransforms.Add(options.customProgressBarRenderer.transform);
-            }
-            if (state.AutoCreatedProgressBarObject != null)
-            {
-                protectedTransforms.Add(state.AutoCreatedProgressBarObject.transform);
-            }
+            // Protect fallback / progress bar subtrees completely (root + all children)
+            AddSubtreeTransforms(protectedTransforms, state.ActiveFallbackObject != null ? state.ActiveFallbackObject.transform : null);
+            AddSubtreeTransforms(protectedTransforms, options.fallbackReplacementObject != null ? options.fallbackReplacementObject.transform : null);
+            AddSubtreeTransforms(protectedTransforms, options.customProgressBarRenderer != null ? options.customProgressBarRenderer.transform : null);
+            AddSubtreeTransforms(protectedTransforms, state.AutoCreatedProgressBarObject != null ? state.AutoCreatedProgressBarObject.transform : null);
 
             // Snapshot original paths before renaming
             var allTransforms = avatarRoot.GetComponentsInChildren<Transform>(includeInactive: true);
@@ -308,6 +300,18 @@ namespace OpenAvatarShield.Editor
                 if (!string.Equals(oldPath, newPath, StringComparison.Ordinal))
                 {
                     pathRemap[oldPath] = newPath;
+                }
+            }
+        }
+
+        private static void AddSubtreeTransforms(HashSet<Transform> set, Transform root)
+        {
+            if (root == null) return;
+            foreach (var tf in root.GetComponentsInChildren<Transform>(includeInactive: true))
+            {
+                if (tf != null)
+                {
+                    set.Add(tf);
                 }
             }
         }

@@ -52,6 +52,10 @@ namespace OpenAvatarShield.Editor.Inspector
             var renderers = config.GetComponentsInChildren<Renderer>(includeInactive: true);
             foreach (var r in renderers)
             {
+                if (IsInspectorExcludedRenderer(r, config.options))
+                {
+                    continue;
+                }
                 if (r is SkinnedMeshRenderer || (config.options.includeStaticMeshRenderers && r is MeshRenderer))
                 {
                     totalRenderers++;
@@ -118,9 +122,10 @@ namespace OpenAvatarShield.Editor.Inspector
 
                 if (config.options.autoAdaptLilToon && lilToonMaterialCount > 0 && !hasLilCompanion)
                 {
-                    EditorGUILayout.HelpBox(
-                        "当前模式尚未生成 lilToon 附带着色器。请先在 Edit Mode 点击上方「生成 / 刷新 lilToon 附带着色器」后再进入 Play Mode 或上传。",
-                        MessageType.Warning);
+                    string warnMsg = LilToonAdapter.HasOutdatedCompanionShader(mode)
+                        ? "检测到旧版(V1) lilToon 附带着色器（尚未适配 UsePass/ltspass_*）。请立刻点击上方「生成 / 刷新 lilToon 附带着色器」升级到 V2！"
+                        : "当前模式尚未生成 lilToon 附带着色器。请先在 Edit Mode 点击上方「生成 / 刷新 lilToon 附带着色器」后再进入 Play Mode 或上传。";
+                    EditorGUILayout.HelpBox(warnMsg, MessageType.Warning);
                 }
             }
 
@@ -265,7 +270,24 @@ namespace OpenAvatarShield.Editor.Inspector
                     if (newLocked == (int)LockedPresentationMode.FallbackAndProgressBar)
                     {
                         EditorGUI.indentLevel++;
-                        DrawProp(opt, "fallbackReplacementObject", "替代模型对象", "未解锁时显示的替身物体（需放在 Avatar 根节点下，可选）。");
+                        DrawProp(opt, "fallbackReplacementObject", "替代模型对象（可选）", "可拖入 Avatar 下的子物体，或直接拖入 Project 里的 Prefab/FBX；替代模型会自动排除，绝不打乱网格。");
+                        DrawProp(opt, "useDefaultVrcRobotFallback", "未指定时默认使用 VRC 机器人", "替代模型留空时，自动加载 VRChat SDK 内置默认机器人（若未导入示例包则生成内置简化机器人），且自动排除网格打乱。");
+
+                        if (config.options.fallbackReplacementObject != null)
+                        {
+                            EditorGUILayout.HelpBox(
+                                $"当前替代模型：{config.options.fallbackReplacementObject.name}（已自动排除，不会被打乱网格或重命名）",
+                                MessageType.Info);
+                        }
+                        else if (config.options.useDefaultVrcRobotFallback)
+                        {
+                            string vrcRobotPath = FallbackRobotBuilder.FindVrcDefaultRobotAssetPath();
+                            string robotHint = !string.IsNullOrEmpty(vrcRobotPath)
+                                ? $"默认替代模型：已检测到 VRC 官方机器人 ({vrcRobotPath})，构建时自动挂载且排除网格打乱。"
+                                : "默认替代模型：内置简化版 VRC 机器人（工程未含 SDK 示例机器人时自动生成，且排除网格打乱）。";
+                            EditorGUILayout.HelpBox(robotHint, MessageType.Info);
+                        }
+
                         DrawProp(opt, "autoCreateProgressBar", "自动生成头顶进度条", "自动在模型上方生成一个发光解密进度条，解锁时平滑推满 0%→100%。");
                         DrawProp(opt, "customProgressBarRenderer", "自定义进度条渲染器", "可选：拖入你自己的带 _OasProgress 材质的渲染器以替代默认进度条。");
                         if (config.options.autoCreateProgressBar && config.options.customProgressBarRenderer == null)
@@ -364,6 +386,33 @@ namespace OpenAvatarShield.Editor.Inspector
             }
 
             serializedObject.ApplyModifiedProperties();
+        }
+
+        private static bool IsInspectorExcludedRenderer(Renderer r, ShieldOptions options)
+        {
+            if (r == null || options == null) return true;
+            if (options.fallbackReplacementObject != null &&
+                options.fallbackReplacementObject.scene.IsValid() &&
+                r.transform.IsChildOf(options.fallbackReplacementObject.transform))
+            {
+                return true;
+            }
+            if (options.customProgressBarRenderer != null &&
+                r.transform.IsChildOf(options.customProgressBarRenderer.transform))
+            {
+                return true;
+            }
+            if (options.excludedRenderers != null)
+            {
+                for (int i = 0; i < options.excludedRenderers.Length; i++)
+                {
+                    if (options.excludedRenderers[i] == r)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         private static void DrawProp(SerializedProperty parent, string name, string label, string tooltip)

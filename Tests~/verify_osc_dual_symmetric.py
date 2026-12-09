@@ -230,7 +230,43 @@ def test_outer_vault_crypto() -> None:
     except ValueError:
         pass
 
-    print("[PASS] Test 1 (Outer Symmetric Vault): encrypt/decrypt OK, wrong passphrase & tamper rejected")
+    # Mixed-passphrase vault must load matching entries and report skipped entries instead of aborting
+    with tempfile.TemporaryDirectory() as td:
+        vp = Path(td) / "mixed.oas.json"
+        osc.save_vault_entry(vp, "old-passphrase", "avtr_old_entry", [1, 2, 3, 4, 5, 6, 7, 8], "OAS_OLD_", iterations=1000)
+        osc.save_vault_entry(vp, passphrase, bp, limbs, prefix, iterations=1000)
+        loaded, failed, legacy = osc.load_decrypted_vault_detailed(vp, passphrase)
+        assert bp in loaded and "avtr_old_entry" not in loaded
+        assert failed == ["avtr_old_entry"] and legacy == []
+
+    # Legacy Mono SHA-1 PBKDF2 fallback must unlock legacy entries while rejecting wrong passphrases
+    legacy_salt = b"\x11" * 16
+    legacy_nonce = b"\x22" * 16
+    l_enc, l_mac_key = osc._derive_master_key(passphrase, legacy_salt, 1000, hash_name="sha1")
+    l_pt = osc.json.dumps({"blueprint_id": bp, "limbs": limbs, "param_prefix": prefix}, separators=(",", ":")).encode("utf-8")
+    l_ct = osc._hmac_sha256_ctr_xor(l_enc, legacy_nonce, l_pt)
+    l_mac = osc._compute_entry_mac(l_mac_key, bp, prefix, legacy_salt, legacy_nonce, l_ct)
+    legacy_entry = {
+        "salt_b64": osc.base64.b64encode(legacy_salt).decode("ascii"),
+        "nonce_b64": osc.base64.b64encode(legacy_nonce).decode("ascii"),
+        "ciphertext_b64": osc.base64.b64encode(l_ct).decode("ascii"),
+        "mac_b64": osc.base64.b64encode(l_mac).decode("ascii"),
+        "param_prefix": prefix,
+        "updated_utc": "2026-12-10T00:00:00Z",
+    }
+    dec_legacy = osc.decrypt_vault_entry(passphrase, bp, legacy_entry, iterations=1000)
+    assert dec_legacy["limbs"] == limbs and dec_legacy.get("_legacy_kdf") == "pbkdf2_sha1"
+    try:
+        osc.decrypt_vault_entry("wrong-passphrase", bp, legacy_entry, iterations=1000)
+        raise AssertionError("Legacy entry should still reject wrong passphrase!")
+    except ValueError:
+        pass
+
+    # VaultCrypto.cs must use pure C# PBKDF2-HMAC-SHA256 without Rfc2898DeriveBytes
+    vc_text = (REPO_ROOT / "Editor/VaultCrypto.cs").read_text(encoding="utf-8")
+    assert "Pbkdf2HmacSha256" in vc_text and "new Rfc2898DeriveBytes" not in vc_text
+
+    print("[PASS] Test 1 (Outer Symmetric Vault): encrypt/decrypt, mixed-passphrase & legacy SHA-1 fallback OK")
 
 
 # ---------------------------------------------------------------------------

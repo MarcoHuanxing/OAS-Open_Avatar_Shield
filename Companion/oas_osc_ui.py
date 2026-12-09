@@ -73,13 +73,20 @@ class CompanionController:
         return {"ok": True, "vault_path": str(out), "blueprint_id": blueprint_id, "param_prefix": param_prefix}
 
     def unlock_vault(self, vault_path: str, passphrase: str) -> dict[str, Any]:
-        loaded = osc.load_decrypted_vault(vault_path, passphrase)
+        clean_path = str(vault_path).strip().strip('"').strip("'")
+        loaded, failed_bps, legacy_bps = osc.load_decrypted_vault_detailed(clean_path, passphrase)
         with self._lock:
-            self.vault_path = str(vault_path)
+            self.vault_path = clean_path
             self.keys = loaded
             if self.daemon is not None:
                 self.daemon.keys_by_blueprint = loaded
-        return {"ok": True, "blueprints": sorted(loaded.keys()), "count": len(loaded)}
+        return {
+            "ok": True,
+            "blueprints": sorted(loaded.keys()),
+            "count": len(loaded),
+            "skipped": failed_bps,
+            "legacy": legacy_bps,
+        }
 
     def start_osc(self, listen_port: int | None = None, send_port: int | None = None, refresh_interval: float | None = None) -> dict[str, Any]:
         with self._lock:
@@ -249,7 +256,26 @@ def run_tk_gui(controller: CompanionController) -> None:
     tk.Button(vault_card, text="浏览...", command=browse_vault, bg="#334155", fg=FG, relief="flat", padx=10).grid(row=1, column=2, padx=4)
 
     ttk.Label(vault_card, text="解密口令:", style="Card.TLabel").grid(row=2, column=0, sticky="w", padx=(0, 6), pady=(8, 0))
-    tk.Entry(vault_card, textvariable=pass_var, show="*", bg="#0b1220", fg=FG, insertbackground=FG, width=30).grid(row=2, column=1, sticky="w", padx=4, pady=(8, 0))
+    pass_row = ttk.Frame(vault_card, style="Card.TFrame")
+    pass_row.grid(row=2, column=1, sticky="w", padx=4, pady=(8, 0))
+    pass_entry = tk.Entry(pass_row, textvariable=pass_var, show="*", bg="#0b1220", fg=FG, insertbackground=FG, width=28)
+    pass_entry.pack(side="left")
+    show_pass_var = tk.BooleanVar(value=False)
+
+    def toggle_show_pass() -> None:
+        pass_entry.configure(show="" if show_pass_var.get() else "*")
+
+    tk.Checkbutton(
+        pass_row,
+        text="显示口令",
+        variable=show_pass_var,
+        command=toggle_show_pass,
+        bg=CARD,
+        fg=MUTED,
+        selectcolor="#0b1220",
+        activebackground=CARD,
+        activeforeground=FG,
+    ).pack(side="left", padx=(6, 0))
 
     bp_var = tk.StringVar(value="")
     bp_combo = ttk.Combobox(tab_main, textvariable=bp_var, state="readonly", width=52)
@@ -259,9 +285,14 @@ def run_tk_gui(controller: CompanionController) -> None:
             res = controller.unlock_vault(vault_var.get(), pass_var.get())
             bps = res["blueprints"]
             bp_combo["values"] = bps
-            if bps and not bp_var.get():
+            if bps and bp_var.get() not in bps:
                 bp_var.set(bps[0])
-            messagebox.showinfo("密钥库已解锁", f"成功加载 {res['count']} 个授权蓝图！")
+            msg = f"成功加载 {res['count']} 个授权蓝图！"
+            if res.get("skipped"):
+                msg += f"\n\n注：已跳过 {len(res['skipped'])} 条使用旧口令的历史记录（{', '.join(res['skipped'][:3])}）。"
+            if res.get("legacy"):
+                msg += "\n\n注：检测到旧版 Mono SHA-1 兼容条目并已自动解锁，下次使用新版插件重新构建后将自动升级为纯 PBKDF2-SHA256。"
+            messagebox.showinfo("密钥库已解锁", msg)
         except Exception as exc:
             messagebox.showerror("加载失败", str(exc))
 

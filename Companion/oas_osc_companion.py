@@ -120,8 +120,13 @@ def decode_osc_packet(data: bytes) -> list[tuple[str, list[Any]]]:
 # ---------------------------------------------------------------------------
 # Outer Symmetric Authenticated Vault (Bit-Exact Mirror of Editor/VaultCrypto.cs)
 # ---------------------------------------------------------------------------
-def _derive_master_key(passphrase: str, salt: bytes, iterations: int = PBKDF2_ITERATIONS) -> tuple[bytes, bytes]:
-    master = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, iterations, dklen=64)
+def _derive_master_key(
+    passphrase: str,
+    salt: bytes,
+    iterations: int = PBKDF2_ITERATIONS,
+    hash_name: str = "sha256",
+) -> tuple[bytes, bytes]:
+    master = hashlib.pbkdf2_hmac(hash_name, passphrase.encode("utf-8"), salt, iterations, dklen=64)
     return master[:32], master[32:64]
 
 
@@ -196,10 +201,18 @@ def decrypt_vault_entry(
     ciphertext = base64.b64decode(entry["ciphertext_b64"])
     expected_mac = base64.b64decode(entry["mac_b64"])
 
-    enc_key, mac_key = _derive_master_key(passphrase, salt, iterations)
+    enc_key, mac_key = _derive_master_key(passphrase, salt, iterations, hash_name="sha256")
     actual_mac = _compute_entry_mac(mac_key, bp, prefix, salt, nonce, ciphertext)
+    used_legacy_sha1 = False
     if not hmac.compare_digest(actual_mac, expected_mac):
-        raise ValueError("Vault MAC verification failed (wrong passphrase or tampered vault).")
+        # Legacy compatibility fallback: some Unity Mono profiles silently fall back to SHA-1 in Rfc2898DeriveBytes
+        legacy_enc, legacy_mac_key = _derive_master_key(passphrase, salt, iterations, hash_name="sha1")
+        legacy_mac = _compute_entry_mac(legacy_mac_key, bp, prefix, salt, nonce, ciphertext)
+        if hmac.compare_digest(legacy_mac, expected_mac):
+            enc_key = legacy_enc
+            used_legacy_sha1 = True
+        else:
+            raise ValueError("Vault MAC verification failed (wrong passphrase or tampered vault).")
 
     plaintext = _hmac_sha256_ctr_xor(enc_key, nonce, ciphertext)
     obj = json.loads(plaintext.decode("utf-8"))
@@ -208,16 +221,49 @@ def decrypt_vault_entry(
     limbs = obj.get("limbs")
     if not isinstance(limbs, list) or len(limbs) != 8 or any(not (0 <= int(x) <= 127) for x in limbs):
         raise ValueError("Decrypted 56-bit key limbs are malformed.")
+    if used_legacy_sha1:
+        obj["_legacy_kdf"] = "pbkdf2_sha1"
     return obj
 
 
-def load_decrypted_vault(vault_path: str | Path, passphrase: str) -> dict[str, dict[str, Any]]:
-    raw = json.loads(Path(vault_path).read_text(encoding="utf-8"))
+def load_decrypted_vault_detailed(
+    vault_path: str | Path,
+    passphrase: str,
+) -> tuple[dict[str, dict[str, Any]], list[str], list[str]]:
+    clean_path = Path(str(vault_path).strip().strip('"').strip("'"))
+    raw = json.loads(clean_path.read_text(encoding="utf-8-sig"))
     iterations = int(raw.get("iterations", PBKDF2_ITERATIONS))
     entries = raw.get("entries") or {}
+    if not entries:
+        raise ValueError("密钥库中还没有任何蓝图条目（entries 为空）。请先在 Unity 执行一次正式上传/构建或点「新建测试条目」。")
+
     decrypted: dict[str, dict[str, Any]] = {}
+    failed_bps: list[str] = []
+    legacy_bps: list[str] = []
     for bp, entry in entries.items():
-        decrypted[bp] = decrypt_vault_entry(passphrase, bp, entry, iterations=iterations)
+        try:
+            dec = decrypt_vault_entry(passphrase, bp, entry, iterations=iterations)
+            if dec.get("_legacy_kdf"):
+                legacy_bps.append(bp)
+            decrypted[bp] = dec
+        except ValueError:
+            failed_bps.append(bp)
+
+    if not decrypted:
+        preview = ", ".join(failed_bps[:5])
+        if len(failed_bps) > 5:
+            preview += f" 等共 {len(failed_bps)} 条"
+        raise ValueError(
+            "Vault MAC verification failed (口令不匹配或密钥库被篡改)。\n"
+            f"文件中共有 {len(entries)} 条记录: {preview}\n"
+            "请勾选「显示口令」核对与 Unity Inspector「本地密钥库口令」是否完全一致；"
+            "注意 Play Mode 不会写入密钥库，须在 Edit Mode 正式构建/上传。"
+        )
+    return decrypted, failed_bps, legacy_bps
+
+
+def load_decrypted_vault(vault_path: str | Path, passphrase: str) -> dict[str, dict[str, Any]]:
+    decrypted, _, _ = load_decrypted_vault_detailed(vault_path, passphrase)
     return decrypted
 
 
@@ -229,16 +275,16 @@ def save_vault_entry(
     param_prefix: str = "OAS_K_",
     iterations: int = PBKDF2_ITERATIONS,
 ) -> Path:
-    path = Path(vault_path)
+    path = Path(str(vault_path).strip().strip('"').strip("'"))
     if path.is_file():
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
     else:
         doc = {"version": 1, "cipher": CIPHER_SUITE_ID, "iterations": iterations, "entries": {}}
     doc.setdefault("entries", {})[blueprint_id.strip()] = encrypt_vault_entry(
         passphrase, blueprint_id, limbs, param_prefix, iterations=iterations
     )
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return path
 
 

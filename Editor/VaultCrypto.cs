@@ -149,10 +149,162 @@ namespace OpenAvatarShield.Editor
         private static byte[] DeriveMasterKey(string passphrase, byte[] salt, int iterations)
         {
             byte[] passBytes = Encoding.UTF8.GetBytes(passphrase);
-            using (var kdf = new Rfc2898DeriveBytes(passBytes, salt, iterations, HashAlgorithmName.SHA256))
+            return Pbkdf2HmacSha256(passBytes, salt, iterations, 64);
+        }
+
+        /// <summary>
+        /// Pure C# RFC 2898 PBKDF2-HMAC-SHA256 (zero dependency on Unity/Mono Rfc2898DeriveBytes).
+        /// Bit-exact with Python hashlib.pbkdf2_hmac("sha256", ...).
+        /// </summary>
+        private static byte[] Pbkdf2HmacSha256(byte[] password, byte[] salt, int iterations, int dkLen)
+        {
+            const int hLen = 32;
+            var output = new byte[dkLen];
+            int blockCount = (dkLen + hLen - 1) / hLen;
+            var saltBlock = new byte[salt.Length + 4];
+            Buffer.BlockCopy(salt, 0, saltBlock, 0, salt.Length);
+
+            using (var hmac = new HMACSHA256(password))
             {
-                return kdf.GetBytes(64);
+                int offset = 0;
+                for (uint blockIndex = 1; blockIndex <= (uint)blockCount; blockIndex++)
+                {
+                    saltBlock[salt.Length + 0] = (byte)((blockIndex >> 24) & 0xFF);
+                    saltBlock[salt.Length + 1] = (byte)((blockIndex >> 16) & 0xFF);
+                    saltBlock[salt.Length + 2] = (byte)((blockIndex >> 8) & 0xFF);
+                    saltBlock[salt.Length + 3] = (byte)(blockIndex & 0xFF);
+
+                    byte[] u = hmac.ComputeHash(saltBlock);
+                    var t = new byte[hLen];
+                    Buffer.BlockCopy(u, 0, t, 0, hLen);
+
+                    for (int i = 1; i < iterations; i++)
+                    {
+                        u = hmac.ComputeHash(u);
+                        for (int j = 0; j < hLen; j++)
+                        {
+                            t[j] ^= u[j];
+                        }
+                    }
+
+                    int chunk = Math.Min(hLen, dkLen - offset);
+                    Buffer.BlockCopy(t, 0, output, offset, chunk);
+                    offset += chunk;
+                }
             }
+
+            return output;
+        }
+
+        public static bool VerifyVaultFile(
+            string vaultAbsPath,
+            string passphrase,
+            out int matchedCount,
+            out int totalCount,
+            out string summary)
+        {
+            matchedCount = 0;
+            totalCount = 0;
+
+            if (string.IsNullOrEmpty(passphrase))
+            {
+                summary = "当前口令为空，请先输入口令。";
+                return false;
+            }
+            if (!File.Exists(vaultAbsPath))
+            {
+                summary = "密钥库文件尚未生成（正式上传/构建一次后会自动创建）。";
+                return false;
+            }
+
+            var entries = LoadExistingEntries(vaultAbsPath);
+            totalCount = entries.Count;
+            if (totalCount == 0)
+            {
+                summary = "密钥库中暂无蓝图条目。";
+                return false;
+            }
+
+            int iterations = ExtractVaultIterations(vaultAbsPath);
+            var matchedBps = new List<string>();
+            var failedBps = new List<string>();
+
+            foreach (var kv in entries)
+            {
+                string bp = kv.Key.Trim();
+                var e = kv.Value;
+                try
+                {
+                    byte[] salt = Convert.FromBase64String(e.SaltB64);
+                    byte[] nonce = Convert.FromBase64String(e.NonceB64);
+                    byte[] ct = Convert.FromBase64String(e.CiphertextB64);
+                    byte[] expectedMac = Convert.FromBase64String(e.MacB64);
+
+                    byte[] masterKey = DeriveMasterKey(passphrase, salt, iterations);
+                    var macKey = new byte[32];
+                    Buffer.BlockCopy(masterKey, 32, macKey, 0, 32);
+                    byte[] actualMac = ComputeEntryMac(macKey, bp, e.ParamPrefix ?? "OAS_K_", salt, nonce, ct);
+
+                    if (FixedTimeEquals(actualMac, expectedMac))
+                    {
+                        matchedCount++;
+                        matchedBps.Add(bp);
+                    }
+                    else
+                    {
+                        failedBps.Add(bp);
+                    }
+                }
+                catch
+                {
+                    failedBps.Add(bp);
+                }
+            }
+
+            if (matchedCount == totalCount)
+            {
+                summary = $"验证通过：全部 {matchedCount} 个蓝图可正常解锁（{string.Join(", ", matchedBps)}）。";
+                return true;
+            }
+            if (matchedCount > 0)
+            {
+                summary = $"部分通过：{matchedCount}/{totalCount} 个蓝图匹配当前口令；其余 {failedBps.Count} 条使用了旧口令（{string.Join(", ", failedBps)}）。";
+                return true;
+            }
+
+            summary = $"验证失败：0/{totalCount} 个蓝图匹配当前口令（{string.Join(", ", failedBps)}）。请核对口令或重新构建覆盖。";
+            return false;
+        }
+
+        private static int ExtractVaultIterations(string vaultAbsPath)
+        {
+            try
+            {
+                string text = File.ReadAllText(vaultAbsPath, Encoding.UTF8);
+                var m = Regex.Match(text, "\"iterations\"\\s*:\\s*(\\d+)");
+                if (m.Success && int.TryParse(m.Groups[1].Value, out int iter) && iter > 0)
+                {
+                    return iter;
+                }
+            }
+            catch
+            {
+            }
+            return Pbkdf2Iterations;
+        }
+
+        private static bool FixedTimeEquals(byte[] a, byte[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length)
+            {
+                return false;
+            }
+            int diff = 0;
+            for (int i = 0; i < a.Length; i++)
+            {
+                diff |= a[i] ^ b[i];
+            }
+            return diff == 0;
         }
 
         private static byte[] HmacSha256CtrXor(byte[] encKey, byte[] nonce16, byte[] input)
@@ -229,7 +381,7 @@ namespace OpenAvatarShield.Editor
                 return map;
             }
 
-            string text = File.ReadAllText(vaultAbsPath, Encoding.UTF8);
+            string text = File.ReadAllText(vaultAbsPath, Encoding.UTF8).TrimStart('\uFEFF');
             // Parse entries block produced by SerializeVaultJson / oas_osc_companion.py
             var entryRegex = new Regex(
                 "\"(?<bp>(?:\\\\.|[^\"\\\\])*)\"\\s*:\\s*\\{(?<body>[^{}]*)\\}",
@@ -299,7 +451,11 @@ namespace OpenAvatarShield.Editor
         private static string UnescapeJson(string s)
         {
             if (string.IsNullOrEmpty(s)) return string.Empty;
-            return s.Replace("\\\"", "\"").Replace("\\n", "\n").Replace("\\r", "\r").Replace("\\\\", "\\");
+            string unescaped = Regex.Replace(
+                s,
+                @"\\u([0-9a-fA-F]{4})",
+                m => ((char)Convert.ToInt32(m.Groups[1].Value, 16)).ToString());
+            return unescaped.Replace("\\\"", "\"").Replace("\\n", "\n").Replace("\\r", "\r").Replace("\\\\", "\\");
         }
     }
 }

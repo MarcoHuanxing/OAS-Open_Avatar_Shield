@@ -223,9 +223,10 @@ namespace OpenAvatarShield.Editor
                 return;
             }
 
-            string passphrase = !string.IsNullOrEmpty(state.Options.vaultPassphrase)
-                ? state.Options.vaultPassphrase
-                : EditorPrefs.GetString(EditorPrefsPassphraseKey, string.Empty);
+            string prefsPass = EditorPrefs.GetString(EditorPrefsPassphraseKey, string.Empty);
+            string passphrase = !string.IsNullOrEmpty(prefsPass)
+                ? prefsPass
+                : state.Options.vaultPassphrase;
 
             if (string.IsNullOrEmpty(passphrase))
             {

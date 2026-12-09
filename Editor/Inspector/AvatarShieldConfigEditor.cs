@@ -25,6 +25,9 @@ namespace OpenAvatarShield.Editor.Inspector
         private bool _foldMeshTex = true;
         private bool _foldMeme = true;
         private bool _foldAdvanced = false;
+        private bool _showPassphrase = false;
+        private string _vaultVerifyStatus = null;
+        private bool _vaultVerifyOk = false;
 
         public override void OnInspectorGUI()
         {
@@ -150,16 +153,31 @@ namespace OpenAvatarShield.Editor.Inspector
                 {
                     // Password-masked EditorPrefs passphrase (never serialized into scene/prefab)
                     string savedPass = EditorPrefs.GetString(AvatarShieldPlugin.EditorPrefsPassphraseKey, string.Empty);
+                    EditorGUILayout.BeginHorizontal();
                     EditorGUI.BeginChangeCheck();
-                    string newPass = EditorGUILayout.PasswordField(
-                        new GUIContent("本地密钥库口令 (仅存本机)", "用于加密项目根目录外的 vault.oas.json，绝不写入场景或 .vrca。"),
-                        savedPass);
+                    var passLabel = new GUIContent("本地密钥库口令 (仅存本机)", "用于加密 vault.oas.json，绝不写入场景或 .vrca。");
+                    string newPass = _showPassphrase
+                        ? EditorGUILayout.TextField(passLabel, savedPass)
+                        : EditorGUILayout.PasswordField(passLabel, savedPass);
                     if (EditorGUI.EndChangeCheck())
                     {
                         EditorPrefs.SetString(AvatarShieldPlugin.EditorPrefsPassphraseKey, newPass ?? string.Empty);
+                        SerializedProperty legacyPassProp = opt.FindPropertyRelative("vaultPassphrase");
+                        if (legacyPassProp != null && !string.IsNullOrEmpty(legacyPassProp.stringValue))
+                        {
+                            legacyPassProp.stringValue = string.Empty;
+                        }
+                        _vaultVerifyStatus = null;
                     }
+                    _showPassphrase = GUILayout.Toggle(_showPassphrase, "显示", "Button", GUILayout.Width(48));
+                    EditorGUILayout.EndHorizontal();
 
-                    if (string.IsNullOrEmpty(newPass) && string.IsNullOrEmpty(config.options.vaultPassphrase))
+                    string effectivePass = !string.IsNullOrEmpty(newPass) ? newPass : config.options.vaultPassphrase;
+                    if (string.IsNullOrEmpty(newPass) && !string.IsNullOrEmpty(config.options.vaultPassphrase))
+                    {
+                        EditorGUILayout.HelpBox("检测到旧版场景内残留口令，建议在上方重新输入口令以清理旧数据并统一保存到本机 EditorPrefs。", MessageType.Warning);
+                    }
+                    else if (string.IsNullOrEmpty(effectivePass))
                     {
                         EditorGUILayout.HelpBox("请先在上方密码框输入一个本地密钥库口令（正式上传必填；Play Mode 预览留空会使用临时内存密钥）。", MessageType.Warning);
                     }
@@ -171,7 +189,7 @@ namespace OpenAvatarShield.Editor.Inspector
                         EditorGUILayout.PropertyField(
                             vaultPathProp,
                             new GUIContent("密钥库保存路径", "相对 Unity 工程根目录或绝对路径（放到 Assets 内也可，不会被编译进 .vrca）。"));
-                        if (GUILayout.Button("选择...", GUILayout.Width(58)))
+                        if (GUILayout.Button("选择...", GUILayout.Width(56)))
                         {
                             string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
                             string currentResolved = VaultCrypto.ResolveSafeVaultPath(vaultPathProp.stringValue);
@@ -198,9 +216,25 @@ namespace OpenAvatarShield.Editor.Inspector
                                 {
                                     vaultPathProp.stringValue = fullPicked;
                                 }
+                                _vaultVerifyStatus = null;
                             }
                         }
+                        if (GUILayout.Button("验证", GUILayout.Width(48)))
+                        {
+                            string resolvedCheck = VaultCrypto.ResolveSafeVaultPath(vaultPathProp.stringValue);
+                            _vaultVerifyOk = VaultCrypto.VerifyVaultFile(
+                                resolvedCheck,
+                                effectivePass,
+                                out _,
+                                out _,
+                                out _vaultVerifyStatus);
+                        }
                         EditorGUILayout.EndHorizontal();
+
+                        if (!string.IsNullOrEmpty(_vaultVerifyStatus))
+                        {
+                            EditorGUILayout.HelpBox(_vaultVerifyStatus, _vaultVerifyOk ? MessageType.Info : MessageType.Warning);
+                        }
 
                         string resolvedVault = VaultCrypto.ResolveSafeVaultPath(vaultPathProp.stringValue);
                         if (VaultCrypto.IsInsideResources(resolvedVault))

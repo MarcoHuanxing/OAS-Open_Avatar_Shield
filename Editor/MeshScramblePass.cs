@@ -57,14 +57,25 @@ namespace OpenAvatarShield.Editor
                     continue;
                 }
 
+                if (!smr.sharedMesh.isReadable)
+                {
+                    state.SkippedRendererCount++;
+                    Debug.LogWarning(
+                        $"[OpenAvatarShield] Skipping SkinnedMeshRenderer '{smr.name}': mesh '{smr.sharedMesh.name}' is not Read/Write enabled.");
+                    continue;
+                }
+
+                Mesh origMesh = smr.sharedMesh;
                 Mesh cloned = ScrambleMesh(
-                    smr.sharedMesh,
+                    origMesh,
                     isSkinned: true,
-                    meshKey: smr.name + "|" + smr.sharedMesh.name,
+                    meshKey: smr.name + "|" + origMesh.name,
                     state: state,
                     uvChannel: uvChannel,
                     out int displacedCount);
 
+                context.AssetSaver.SaveAsset(cloned);
+                ObjectRegistry.RegisterReplacedObject(origMesh, cloned);
                 smr.sharedMesh = cloned;
                 smr.localBounds = ExpandBounds(smr.localBounds, options.scrambleAmplitude * 2.5f);
                 state.ProtectedRenderers.Add(smr);
@@ -98,14 +109,25 @@ namespace OpenAvatarShield.Editor
                         continue;
                     }
 
+                    if (!mf.sharedMesh.isReadable)
+                    {
+                        state.SkippedRendererCount++;
+                        Debug.LogWarning(
+                            $"[OpenAvatarShield] Skipping MeshRenderer '{mr.name}': mesh '{mf.sharedMesh.name}' is not Read/Write enabled.");
+                        continue;
+                    }
+
+                    Mesh origMesh = mf.sharedMesh;
                     Mesh cloned = ScrambleMesh(
-                        mf.sharedMesh,
+                        origMesh,
                         isSkinned: false,
-                        meshKey: mr.name + "|" + mf.sharedMesh.name,
+                        meshKey: mr.name + "|" + origMesh.name,
                         state: state,
                         uvChannel: uvChannel,
                         out int displacedCount);
 
+                    context.AssetSaver.SaveAsset(cloned);
+                    ObjectRegistry.RegisterReplacedObject(origMesh, cloned);
                     mf.sharedMesh = cloned;
                     state.ProtectedRenderers.Add(mr);
                     state.ScrambledMeshCount++;
@@ -174,11 +196,24 @@ namespace OpenAvatarShield.Editor
             }
 
             Vector3[] vertices = mesh.vertices;
+            if (vertices == null || vertices.Length != vertCount)
+            {
+                Debug.LogWarning($"[OpenAvatarShield] Mesh '{srcMesh.name}' vertices could not be read; leaving untouched.");
+                displacedCount = 0;
+                return mesh;
+            }
+
             Vector3[] normals = mesh.normals;
             if (normals == null || normals.Length != vertCount)
             {
                 mesh.RecalculateNormals();
                 normals = mesh.normals;
+            }
+            if (normals == null || normals.Length != vertCount)
+            {
+                Debug.LogWarning($"[OpenAvatarShield] Mesh '{srcMesh.name}' normals unavailable; leaving untouched.");
+                displacedCount = 0;
+                return mesh;
             }
 
             Vector4[] tangents = mesh.tangents;
@@ -187,6 +222,7 @@ namespace OpenAvatarShield.Editor
                 mesh.RecalculateTangents();
                 tangents = mesh.tangents;
             }
+            bool hasTangents = tangents != null && tangents.Length == vertCount;
 
             BoneWeight[] boneWeights = isSkinned ? mesh.boneWeights : null;
             bool hasWeights = boneWeights != null && boneWeights.Length == vertCount;
@@ -203,6 +239,13 @@ namespace OpenAvatarShield.Editor
                 Vector3 rawN = normals[i];
                 float nLenSq = rawN.sqrMagnitude;
                 if (nLenSq < 1e-10f || hasBsNormalOrTangentDelta[i])
+                {
+                    uvMeta.Add(new Vector4(0f, 0f, 0f, 1f));
+                    uvSplitSecond.Add(new Vector2(0f, 1f));
+                    continue;
+                }
+
+                if (!hasTangents)
                 {
                     uvMeta.Add(new Vector4(0f, 0f, 0f, 1f));
                     uvSplitSecond.Add(new Vector2(0f, 1f));

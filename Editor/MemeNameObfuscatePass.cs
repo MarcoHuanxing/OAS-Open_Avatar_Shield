@@ -110,7 +110,7 @@ namespace OpenAvatarShield.Editor
             // 1. BlendShapes (preserving MMD & Base Viseme/Eyelid)
             if (options.memeObfuscateBlendShapes)
             {
-                ObfuscateBlendShapes(context.AvatarRootObject, options, protectedBlendShapes, gen, blendShapeMap, state);
+                ObfuscateBlendShapes(context, context.AvatarRootObject, options, protectedBlendShapes, gen, blendShapeMap, state);
             }
 
             // 2. Non-bone, non-Body GameObjects
@@ -122,11 +122,11 @@ namespace OpenAvatarShield.Editor
             // 3. Rewrite reachable AnimationClips if any BlendShape or Transform path changed
             if (blendShapeMap.Count > 0 || pathRemap.Count > 0)
             {
-                RewriteReachableClips(context.AvatarRootObject, blendShapeMap, pathRemap, options.memeObfuscateAssetNames ? gen : null);
+                RewriteReachableClips(context, context.AvatarRootObject, blendShapeMap, pathRemap, options.memeObfuscateAssetNames ? gen : null);
             }
             else if (options.memeObfuscateAssetNames)
             {
-                RewriteReachableClips(context.AvatarRootObject, blendShapeMap, pathRemap, gen);
+                RewriteReachableClips(context, context.AvatarRootObject, blendShapeMap, pathRemap, gen);
             }
 
             // 4. Rename cloned Mesh / Material asset names
@@ -158,6 +158,7 @@ namespace OpenAvatarShield.Editor
         }
 
         private static void ObfuscateBlendShapes(
+            BuildContext context,
             GameObject avatarRoot,
             ShieldOptions options,
             HashSet<string> descriptorProtected,
@@ -174,6 +175,12 @@ namespace OpenAvatarShield.Editor
                 }
 
                 Mesh srcMesh = smr.sharedMesh;
+                if (!srcMesh.isReadable)
+                {
+                    Debug.LogWarning(
+                        $"[OpenAvatarShield] Skipping meme BlendShape rename on '{smr.name}': mesh '{srcMesh.name}' is not Read/Write enabled.");
+                    continue;
+                }
                 int bsCount = srcMesh.blendShapeCount;
                 string relPath = AnimationUtility.CalculateTransformPath(smr.transform, avatarRoot.transform);
                 var newNames = new string[bsCount];
@@ -226,6 +233,8 @@ namespace OpenAvatarShield.Editor
                     }
                 }
 
+                context.AssetSaver.SaveAsset(copy);
+                ObjectRegistry.RegisterReplacedObject(srcMesh, copy);
                 smr.sharedMesh = copy;
             }
         }
@@ -304,6 +313,7 @@ namespace OpenAvatarShield.Editor
         }
 
         private static void RewriteReachableClips(
+            BuildContext context,
             GameObject avatarRoot,
             Dictionary<(string relPath, string oldName), string> blendShapeMap,
             Dictionary<string, string> pathRemap,
@@ -311,7 +321,7 @@ namespace OpenAvatarShield.Editor
         {
 #if OAS_VRCSDK3_AVATARS
             var descriptor = avatarRoot.GetComponent<VRCAvatarDescriptor>();
-            if (descriptor == null)
+            if (descriptor == null || descriptor.baseAnimationLayers == null)
             {
                 return;
             }
@@ -324,13 +334,21 @@ namespace OpenAvatarShield.Editor
                 {
                     continue;
                 }
-                if (assetNameGen != null)
+                if (assetNameGen != null && context.IsTemporaryAsset(ctrl))
                 {
                     ctrl.name = assetNameGen.NextUnique();
                 }
                 foreach (var clip in ctrl.animationClips)
                 {
                     if (clip == null || !visitedClips.Add(clip))
+                    {
+                        continue;
+                    }
+                    if (!context.IsTemporaryAsset(clip))
+                    {
+                        continue;
+                    }
+                    if (clip.name.StartsWith("proxy_", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
                     }

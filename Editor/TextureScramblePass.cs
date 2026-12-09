@@ -58,6 +58,8 @@ namespace OpenAvatarShield.Editor
                 if (!encryptedBySource.TryGetValue(srcTex, out Texture2D encTex))
                 {
                     encTex = EncryptTexture2D(srcTex, state.XteaK0, state.XteaK1, state.XteaK2, state.XteaK3);
+                    context.AssetSaver.SaveAsset(encTex);
+                    ObjectRegistry.RegisterReplacedObject(srcTex, encTex);
                     encryptedBySource[srcTex] = encTex;
                     state.EncryptedTextureCount++;
                 }

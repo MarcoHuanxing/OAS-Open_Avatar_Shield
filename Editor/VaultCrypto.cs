@@ -33,24 +33,46 @@ namespace OpenAvatarShield.Editor
             string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
             string raw = string.IsNullOrWhiteSpace(configuredPath)
                 ? "OpenAvatarShieldVault/vault.oas.json"
-                : configuredPath.Trim();
+                : configuredPath.Trim().Trim((char)34, '\'');
 
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                raw = "OpenAvatarShieldVault/vault.oas.json";
+            }
+
+            bool trailingSep = raw.EndsWith("/") || raw.EndsWith("\\");
             string fullPath = Path.IsPathRooted(raw)
                 ? Path.GetFullPath(raw)
                 : Path.GetFullPath(Path.Combine(projectRoot, raw));
 
-            string assetsPath = Path.GetFullPath(Application.dataPath)
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                + Path.DirectorySeparatorChar;
-
-            if (fullPath.StartsWith(assetsPath, StringComparison.OrdinalIgnoreCase))
+            if (trailingSep || Directory.Exists(fullPath) || string.IsNullOrEmpty(Path.GetExtension(fullPath)))
             {
-                throw new InvalidOperationException(
-                    $"[OpenAvatarShield] Refusing to write secret vault inside Unity Assets/ ('{fullPath}'). " +
-                    "Move vaultFilePath outside Assets/ (e.g. 'OpenAvatarShieldVault/vault.oas.json') so Unity can never pack it into .vrca.");
+                fullPath = Path.Combine(fullPath, "vault.oas.json");
             }
 
             return fullPath;
+        }
+
+        public static bool IsInsideAssets(string fullPath)
+        {
+            if (string.IsNullOrEmpty(fullPath))
+            {
+                return false;
+            }
+            string assetsPath = Path.GetFullPath(Application.dataPath)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            return Path.GetFullPath(fullPath).StartsWith(assetsPath, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsInsideResources(string fullPath)
+        {
+            if (!IsInsideAssets(fullPath))
+            {
+                return false;
+            }
+            string normalized = "/" + fullPath.Replace('\\', '/').Trim('/') + "/";
+            return normalized.IndexOf("/Resources/", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         public static void SaveOrUpdateVaultEntry(
@@ -108,6 +130,17 @@ namespace OpenAvatarShield.Editor
             if (!string.IsNullOrEmpty(dir))
             {
                 Directory.CreateDirectory(dir);
+            }
+
+            if (IsInsideResources(vaultAbsPath))
+            {
+                Debug.LogWarning(
+                    $"[OpenAvatarShield] 密钥库路径位于 Resources 文件夹下 ('{vaultAbsPath}')。Unity 会打包 Resources 内文件，建议移出 Resources 目录。");
+            }
+            else if (IsInsideAssets(vaultAbsPath))
+            {
+                Debug.Log(
+                    $"[OpenAvatarShield] 密钥库保存在 Assets 内 ('{vaultAbsPath}')：未被模型引用的 .json 不会被编译进 .vrca；分享整个工程或提交 Git 时请注意排除该文件。");
             }
 
             File.WriteAllText(vaultAbsPath, SerializeVaultJson(entries), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));

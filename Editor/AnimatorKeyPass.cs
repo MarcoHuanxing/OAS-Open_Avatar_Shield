@@ -47,17 +47,18 @@ namespace OpenAvatarShield.Editor
 
             if (state.Mode == ShieldMode.OscDualSymmetric)
             {
-                ExecuteOscDualSymmetric(context.AvatarRootObject, descriptor, state);
+                ExecuteOscDualSymmetric(context, context.AvatarRootObject, descriptor, state);
             }
             else
             {
-                ExecuteOfflineLut(context.AvatarRootObject, descriptor, state);
+                ExecuteOfflineLut(context, context.AvatarRootObject, descriptor, state);
             }
 #endif
         }
 
 #if OAS_VRCSDK3_AVATARS
         private static void ExecuteOscDualSymmetric(
+            BuildContext context,
             GameObject avatarRoot,
             VRCAvatarDescriptor descriptor,
             ShieldBuildContext state)
@@ -69,14 +70,22 @@ namespace OpenAvatarShield.Editor
                 paramNames[i] = prefix + i;
             }
 
-            // ONLY allow Play Mode local preview defaults when NOT building a VRChat upload player!
-            bool playModePreview = state.Options.allowPlayModeLocalUnlock && !BuildPipeline.isBuildingPlayer;
+            // ONLY allow Play Mode local preview defaults when running in Unity Editor Play Mode!
+            // VRCSDK uploads run OnPreprocessAvatar in Edit Mode (Application.isPlaying == false),
+            // so real uploads are ALWAYS locked (0.0).
+            bool playModePreview = state.Options.allowPlayModeLocalUnlock && state.IsPlayMode;
 
             // 1. Expression Parameters: 8 Synced Floats (64 / 256 bits), default 0.0 in upload builds
-            VRCExpressionParameters exprParams = descriptor.expressionParameters != null
-                ? UnityEngine.Object.Instantiate(descriptor.expressionParameters)
+            VRCExpressionParameters origExprParams = descriptor.expressionParameters;
+            VRCExpressionParameters exprParams = origExprParams != null
+                ? UnityEngine.Object.Instantiate(origExprParams)
                 : ScriptableObject.CreateInstance<VRCExpressionParameters>();
-            exprParams.name = (descriptor.expressionParameters != null ? descriptor.expressionParameters.name : "OAS_Params") + "_OAS";
+            exprParams.name = (origExprParams != null ? origExprParams.name : "OAS_Params") + "_OAS";
+            context.AssetSaver.SaveAsset(exprParams);
+            if (origExprParams != null)
+            {
+                ObjectRegistry.RegisterReplacedObject(origExprParams, exprParams);
+            }
 
             var nameSet = new HashSet<string>(paramNames);
             bool useFallbackPresentation = state.Options.lockedMode == LockedPresentationMode.FallbackAndProgressBar;
@@ -135,7 +144,7 @@ namespace OpenAvatarShield.Editor
             descriptor.expressionParameters = exprParams;
 
             // 2. FX Controller: 1 layer, 1 state, 0 transitions, 0 ParameterDrivers, 1 Direct BlendTree (8 clips)
-            if (!TryCloneFxController(descriptor, "OAS_OSC_FX", out AnimatorController fxController, out int fxIndex))
+            if (!TryCloneFxController(context, descriptor, "OAS_OSC_FX", out AnimatorController fxController, out int fxIndex))
             {
                 return;
             }
@@ -152,6 +161,7 @@ namespace OpenAvatarShield.Editor
                 blendType = BlendTreeType.Direct,
                 useAutomaticThresholds = false
             };
+            context.AssetSaver.SaveAsset(directTree);
 
             var childMotions = new ChildMotion[8];
             for (int i = 0; i < 8; i++)
@@ -159,6 +169,7 @@ namespace OpenAvatarShield.Editor
                 string propName = MeshScramblePass.KeyPropertyName + i;
                 AnimationClip limbClip = CreateConstantPropertyClip(
                     $"OAS_OscLimb{i}", avatarRoot, state.ProtectedRenderers, propName, 127.0f);
+                context.AssetSaver.SaveAsset(limbClip);
 
                 childMotions[i] = new ChildMotion
                 {
@@ -170,7 +181,9 @@ namespace OpenAvatarShield.Editor
             directTree.children = childMotions;
 
             var sm = new AnimatorStateMachine { name = "OAS_OscKeyLayer" };
+            context.AssetSaver.SaveAsset(sm);
             var passState = sm.AddState("OscKeyPassThrough");
+            context.AssetSaver.SaveAsset(passState);
             passState.motion = directTree;
             passState.writeDefaultValues = false;
             sm.defaultState = passState;
@@ -184,13 +197,14 @@ namespace OpenAvatarShield.Editor
 
             if (useFallbackPresentation)
             {
-                InjectFallbackPresentationLayer(avatarRoot, fxController, state, progParamName, playModePreview);
+                InjectFallbackPresentationLayer(context, avatarRoot, fxController, state, progParamName, playModePreview);
             }
 
             AssignFxController(descriptor, fxController, fxIndex);
         }
 
         private static void InjectFallbackPresentationLayer(
+            BuildContext context,
             GameObject avatarRoot,
             AnimatorController fxController,
             ShieldBuildContext state,
@@ -205,22 +219,19 @@ namespace OpenAvatarShield.Editor
                 Shader barShader = Shader.Find("OpenAvatarShield/ProgressBar");
                 if (barShader != null)
                 {
-                    GameObject barGo = GameObject.CreatePrimitive(PrimitiveType.Quad);
-                    barGo.name = "OAS_UnlockProgressBar";
-                    var col = barGo.GetComponent<Collider>();
-                    if (col != null)
-                    {
-                        UnityEngine.Object.DestroyImmediate(col);
-                    }
+                    var barGo = new GameObject("OAS_UnlockProgressBar");
                     barGo.transform.SetParent(avatarRoot.transform, false);
                     barGo.transform.localPosition = state.Options.progressBarLocalOffset;
                     barGo.transform.localScale = new Vector3(
                         Mathf.Max(0.05f, state.Options.progressBarSize.x),
                         Mathf.Max(0.01f, state.Options.progressBarSize.y),
                         1.0f);
-                    var mr = barGo.GetComponent<MeshRenderer>();
+                    var mf = barGo.AddComponent<MeshFilter>();
+                    mf.sharedMesh = Resources.GetBuiltinResource<Mesh>("Quad.fbx");
+                    var mr = barGo.AddComponent<MeshRenderer>();
                     var barMat = new Material(barShader) { name = "OAS_ProgressBar_Mat" };
                     barMat.SetFloat("_OasProgress", 0f);
+                    context.AssetSaver.SaveAsset(barMat);
                     mr.sharedMaterial = barMat;
                     progRenderer = mr;
                     state.AutoCreatedProgressBarObject = barGo;
@@ -232,6 +243,9 @@ namespace OpenAvatarShield.Editor
             var locked0Clip = new AnimationClip { name = "OAS_Fallback_Prog0" };
             var locked1Clip = new AnimationClip { name = "OAS_Fallback_Prog1" };
             var unlockedClip = new AnimationClip { name = "OAS_Fallback_Unlocked" };
+            context.AssetSaver.SaveAsset(locked0Clip);
+            context.AssetSaver.SaveAsset(locked1Clip);
+            context.AssetSaver.SaveAsset(unlockedClip);
 
             var curveOn = new AnimationCurve(new Keyframe(0f, 1f), new Keyframe(1f / 60f, 1f));
             var curveOff = new AnimationCurve(new Keyframe(0f, 0f), new Keyframe(1f / 60f, 0f));
@@ -247,7 +261,7 @@ namespace OpenAvatarShield.Editor
                 AnimationUtility.SetEditorCurve(unlockedClip, b, curveOn);
             }
 
-            if (fallbackGo != null)
+            if (fallbackGo != null && fallbackGo.transform.IsChildOf(avatarRoot.transform))
             {
                 string rel = AnimationUtility.CalculateTransformPath(fallbackGo.transform, avatarRoot.transform);
                 var b = EditorCurveBinding.FloatCurve(rel, typeof(GameObject), "m_IsActive");
@@ -256,7 +270,7 @@ namespace OpenAvatarShield.Editor
                 AnimationUtility.SetEditorCurve(unlockedClip, b, curveOff);
             }
 
-            if (progRenderer != null)
+            if (progRenderer != null && progRenderer.transform.IsChildOf(avatarRoot.transform))
             {
                 string rel = AnimationUtility.CalculateTransformPath(progRenderer.transform, avatarRoot.transform);
                 var activeB = EditorCurveBinding.FloatCurve(rel, typeof(GameObject), "m_IsActive");
@@ -277,26 +291,35 @@ namespace OpenAvatarShield.Editor
                 blendParameter = progParamName,
                 useAutomaticThresholds = false
             };
-            progTree.AddChild(locked0Clip, 0.0f);
-            progTree.AddChild(locked1Clip, 1.0f);
+            context.AssetSaver.SaveAsset(progTree);
+            progTree.children = new[]
+            {
+                new ChildMotion { motion = locked0Clip, threshold = 0.0f, timeScale = 1.0f },
+                new ChildMotion { motion = locked1Clip, threshold = 1.0f, timeScale = 1.0f }
+            };
 
             var sm = new AnimatorStateMachine { name = "OAS_FallbackPresentation" };
+            context.AssetSaver.SaveAsset(sm);
             var lockedState = sm.AddState("LockedOrLoading");
+            context.AssetSaver.SaveAsset(lockedState);
             lockedState.motion = progTree;
             lockedState.writeDefaultValues = false;
 
             var unlockedState = sm.AddState("Unlocked");
+            context.AssetSaver.SaveAsset(unlockedState);
             unlockedState.motion = unlockedClip;
             unlockedState.writeDefaultValues = false;
             sm.defaultState = lockedState;
 
             var toUnlocked = lockedState.AddTransition(unlockedState);
+            context.AssetSaver.SaveAsset(toUnlocked);
             toUnlocked.hasExitTime = false;
             toUnlocked.duration = 0f;
             toUnlocked.canTransitionToSelf = false;
             toUnlocked.AddCondition(AnimatorConditionMode.Greater, 0.98f, progParamName);
 
             var toLocked = unlockedState.AddTransition(lockedState);
+            context.AssetSaver.SaveAsset(toLocked);
             toLocked.hasExitTime = false;
             toLocked.duration = 0f;
             toLocked.canTransitionToSelf = false;
@@ -311,6 +334,7 @@ namespace OpenAvatarShield.Editor
         }
 
         private static void ExecuteOfflineLut(
+            BuildContext context,
             GameObject avatarRoot,
             VRCAvatarDescriptor descriptor,
             ShieldBuildContext state)
@@ -339,10 +363,16 @@ namespace OpenAvatarShield.Editor
             state.ResolvedBitParamNames = bitParamNames;
 
             // 1. Expression Parameter: 1 Synced 8-bit Int (8 / 256 bits)
-            VRCExpressionParameters exprParams = descriptor.expressionParameters != null
-                ? UnityEngine.Object.Instantiate(descriptor.expressionParameters)
+            VRCExpressionParameters origExprParams = descriptor.expressionParameters;
+            VRCExpressionParameters exprParams = origExprParams != null
+                ? UnityEngine.Object.Instantiate(origExprParams)
                 : ScriptableObject.CreateInstance<VRCExpressionParameters>();
-            exprParams.name = (descriptor.expressionParameters != null ? descriptor.expressionParameters.name : "OAS_Params") + "_OAS";
+            exprParams.name = (origExprParams != null ? origExprParams.name : "OAS_Params") + "_OAS";
+            context.AssetSaver.SaveAsset(exprParams);
+            if (origExprParams != null)
+            {
+                ObjectRegistry.RegisterReplacedObject(origExprParams, exprParams);
+            }
 
             var list = new List<VRCExpressionParameters.Parameter>();
             if (exprParams.parameters != null)
@@ -377,7 +407,7 @@ namespace OpenAvatarShield.Editor
             descriptor.expressionParameters = exprParams;
 
             // 2. FX Controller: 1 layer, 2 states (Locked/Unlocked + 8-bit Direct BlendTree)
-            if (!TryCloneFxController(descriptor, "OAS_FX_" + hash, out AnimatorController fxController, out int fxIndex))
+            if (!TryCloneFxController(context, descriptor, "OAS_FX_" + hash, out AnimatorController fxController, out int fxIndex))
             {
                 return;
             }
@@ -391,6 +421,7 @@ namespace OpenAvatarShield.Editor
 
             AnimationClip lockedClip = CreateConstantPropertyClip(
                 "OAS_Locked_" + hash, avatarRoot, state.ProtectedRenderers, MeshScramblePass.KeyPropertyName, 0.0f);
+            context.AssetSaver.SaveAsset(lockedClip);
 
             var directTree = new BlendTree
             {
@@ -398,12 +429,14 @@ namespace OpenAvatarShield.Editor
                 blendType = BlendTreeType.Direct,
                 useAutomaticThresholds = false
             };
+            context.AssetSaver.SaveAsset(directTree);
 
             var childMotions = new ChildMotion[8];
             for (int b = 0; b < 8; b++)
             {
                 AnimationClip bitClip = CreateConstantPropertyClip(
                     $"OAS_Bit{b}_{hash}", avatarRoot, state.ProtectedRenderers, MeshScramblePass.KeyPropertyName, (float)(1 << b));
+                context.AssetSaver.SaveAsset(bitClip);
 
                 childMotions[b] = new ChildMotion
                 {
@@ -415,11 +448,14 @@ namespace OpenAvatarShield.Editor
             directTree.children = childMotions;
 
             var sm = new AnimatorStateMachine { name = "OAS_KeyLayer_" + hash };
+            context.AssetSaver.SaveAsset(sm);
             var lockedState = sm.AddState("Locked");
+            context.AssetSaver.SaveAsset(lockedState);
             lockedState.motion = lockedClip;
             lockedState.writeDefaultValues = false;
 
             var driver = lockedState.AddStateMachineBehaviour<VRCAvatarParameterDriver>();
+            context.AssetSaver.SaveAsset(driver);
             driver.localOnly = true;
             driver.parameters.Add(new VRC_AvatarParameterDriver.Parameter
             {
@@ -429,17 +465,20 @@ namespace OpenAvatarShield.Editor
             });
 
             var unlockedState = sm.AddState("Unlocked");
+            context.AssetSaver.SaveAsset(unlockedState);
             unlockedState.motion = directTree;
             unlockedState.writeDefaultValues = false;
             sm.defaultState = lockedState;
 
             var toUnlocked = lockedState.AddTransition(unlockedState);
+            context.AssetSaver.SaveAsset(toUnlocked);
             toUnlocked.hasExitTime = false;
             toUnlocked.duration = 0f;
             toUnlocked.canTransitionToSelf = false;
             toUnlocked.AddCondition(AnimatorConditionMode.Equals, targetKey, keyParamName);
 
             var toLocked = unlockedState.AddTransition(lockedState);
+            context.AssetSaver.SaveAsset(toLocked);
             toLocked.hasExitTime = false;
             toLocked.duration = 0f;
             toLocked.canTransitionToSelf = false;
@@ -456,6 +495,7 @@ namespace OpenAvatarShield.Editor
         }
 
         private static bool TryCloneFxController(
+            BuildContext context,
             VRCAvatarDescriptor descriptor,
             string fallbackName,
             out AnimatorController fxController,
@@ -464,12 +504,15 @@ namespace OpenAvatarShield.Editor
             descriptor.customizeAnimationLayers = true;
             var layers = descriptor.baseAnimationLayers;
             fxIndex = -1;
-            for (int i = 0; i < layers.Length; i++)
+            if (layers != null)
             {
-                if (layers[i].type == VRCAvatarDescriptor.AnimLayerType.FX)
+                for (int i = 0; i < layers.Length; i++)
                 {
-                    fxIndex = i;
-                    break;
+                    if (layers[i].type == VRCAvatarDescriptor.AnimLayerType.FX)
+                    {
+                        fxIndex = i;
+                        break;
+                    }
                 }
             }
 
@@ -482,12 +525,22 @@ namespace OpenAvatarShield.Editor
 
             if (!layers[fxIndex].isDefault && layers[fxIndex].animatorController is AnimatorController existing)
             {
-                fxController = UnityEngine.Object.Instantiate(existing);
-                fxController.name = existing.name + "_OAS";
+                if (context.IsTemporaryAsset(existing))
+                {
+                    fxController = existing;
+                }
+                else
+                {
+                    fxController = UnityEngine.Object.Instantiate(existing);
+                    fxController.name = existing.name + "_OAS";
+                    context.AssetSaver.SaveAsset(fxController);
+                    ObjectRegistry.RegisterReplacedObject(existing, fxController);
+                }
             }
             else
             {
                 fxController = new AnimatorController { name = fallbackName };
+                context.AssetSaver.SaveAsset(fxController);
             }
             return true;
         }

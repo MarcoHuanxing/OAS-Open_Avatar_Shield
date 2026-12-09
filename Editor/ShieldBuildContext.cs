@@ -12,6 +12,7 @@ namespace OpenAvatarShield.Editor
     internal sealed class ShieldBuildContext
     {
         public bool Enabled { get; set; }
+        public bool IsPlayMode { get; set; }
         public ShieldMode Mode { get; set; } = ShieldMode.OscDualSymmetric;
         public ShieldOptions Options { get; set; }
         public string EffectiveBlueprintId { get; set; }

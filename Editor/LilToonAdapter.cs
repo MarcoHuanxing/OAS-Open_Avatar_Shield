@@ -58,6 +58,12 @@ namespace OpenAvatarShield.Editor
             return Shader.Find("lilToon") != null;
         }
 
+        public static bool HasGeneratedCompanionShader(ShieldMode mode)
+        {
+            return TryGetMappedShaderName("lilToon", mode, out string mappedName)
+                && Shader.Find(mappedName) != null;
+        }
+
         public static bool IsStockLilToonShader(Shader shader)
         {
             return shader != null && VariantByStockName.ContainsKey(shader.name);
@@ -85,7 +91,7 @@ namespace OpenAvatarShield.Editor
             return true;
         }
 
-        public static Shader TryResolveCompanionShader(Shader stockShader, ShieldMode mode)
+        public static Shader TryResolveCompanionShader(Shader stockShader, ShieldMode mode, bool allowGenerate = false)
         {
             if (stockShader == null || !TryGetMappedShaderName(stockShader.name, mode, out string mappedName))
             {
@@ -98,16 +104,28 @@ namespace OpenAvatarShield.Editor
                 return found;
             }
 
-            EnsureCompanionShadersGenerated(mode, forceRegenerate: false);
-            return Shader.Find(mappedName);
+            if (allowGenerate && !Application.isPlaying && !BuildPipeline.isBuildingPlayer)
+            {
+                EnsureCompanionShadersGenerated(mode, forceRegenerate: false);
+                return Shader.Find(mappedName);
+            }
+
+            return null;
         }
 
         public static int EnsureCompanionShadersGenerated(ShieldMode mode, bool forceRegenerate = false)
         {
+            if (Application.isPlaying || BuildPipeline.isBuildingPlayer)
+            {
+                Debug.LogWarning("[OpenAvatarShield] 请在 Edit Mode（退出运行模式）下点击「生成 / 刷新 lilToon 附带着色器」。");
+                return 0;
+            }
+
             string modeFolder = mode == ShieldMode.OscDualSymmetric ? "OSC" : "Offline";
             string outAssetDir = GeneratedRootAssetDir + "/" + modeFolder;
             string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
             string outAbsDir = Path.GetFullPath(Path.Combine(projectRoot, outAssetDir));
+            string oasIncludePath = ResolveOasIncludePath(mode);
 
             int written = 0;
             var importedPaths = new List<string>();
@@ -126,8 +144,8 @@ namespace OpenAvatarShield.Editor
                     continue;
                 }
 
-                string stockAbsPath = Path.GetFullPath(Path.Combine(projectRoot, stockAssetPath));
-                if (!File.Exists(stockAbsPath))
+                string stockAbsPath = ResolveUnityAssetFullPath(stockAssetPath, projectRoot);
+                if (string.IsNullOrEmpty(stockAbsPath) || !File.Exists(stockAbsPath))
                 {
                     continue;
                 }
@@ -144,7 +162,7 @@ namespace OpenAvatarShield.Editor
 
                 string stockDirUnity = Path.GetDirectoryName(stockAssetPath)?.Replace('\\', '/') ?? "Packages/jp.lilxyzw.liltoon/Shader";
                 string src = File.ReadAllText(stockAbsPath, Encoding.UTF8);
-                string generated = TransformLilToonShaderSource(src, stockDirUnity, targetShaderName, mode);
+                string generated = TransformLilToonShaderSource(src, stockDirUnity, targetShaderName, mode, oasIncludePath);
 
                 Directory.CreateDirectory(outAbsDir);
                 File.WriteAllText(targetAbsPath, generated, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
@@ -164,6 +182,58 @@ namespace OpenAvatarShield.Editor
             return written;
         }
 
+        private static string ResolveUnityAssetFullPath(string assetPath, string projectRoot)
+        {
+            if (string.IsNullOrEmpty(assetPath))
+            {
+                return null;
+            }
+
+            var pkgInfo = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(assetPath);
+            if (pkgInfo != null && !string.IsNullOrEmpty(pkgInfo.resolvedPath))
+            {
+                string pkgPrefix = pkgInfo.assetPath.TrimEnd('/');
+                string normalized = assetPath.Replace('\\', '/');
+                if (normalized.StartsWith(pkgPrefix + "/", StringComparison.OrdinalIgnoreCase))
+                {
+                    string rel = normalized.Substring(pkgPrefix.Length + 1);
+                    string candidate = Path.GetFullPath(Path.Combine(pkgInfo.resolvedPath, rel));
+                    if (File.Exists(candidate))
+                    {
+                        return candidate;
+                    }
+                }
+            }
+
+            string combined = Path.GetFullPath(Path.Combine(projectRoot, assetPath));
+            if (File.Exists(combined))
+            {
+                return combined;
+            }
+
+            string direct = Path.GetFullPath(assetPath);
+            return File.Exists(direct) ? direct : null;
+        }
+
+        private static string ResolveOasIncludePath(ShieldMode mode)
+        {
+            string fileStem = mode == ShieldMode.OscDualSymmetric ? "OpenAvatarShieldOsc" : "OpenAvatarShield";
+            string fileName = fileStem + ".hlsl";
+            string defaultPath = "Packages/dev.open-avatar-shield.vrc/Shaders/Include/" + fileName;
+
+            string[] guids = AssetDatabase.FindAssets(fileStem);
+            for (int i = 0; i < guids.Length; i++)
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guids[i]);
+                if (!string.IsNullOrEmpty(path) && path.EndsWith("/" + fileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return path.Replace('\\', '/');
+                }
+            }
+
+            return defaultPath;
+        }
+
         /// <summary>
         /// Pure, deterministic shader source transformer (also covered by Tests~/verify_liltoon_adapter.py).
         /// Rewrites shader header, injects OAS Properties, absolutizes relative lilToon #includes,
@@ -174,7 +244,8 @@ namespace OpenAvatarShield.Editor
             string src,
             string lilToonShaderDir,
             string targetShaderName,
-            ShieldMode mode)
+            ShieldMode mode,
+            string oasIncludePath = null)
         {
             string normalizedDir = (lilToonShaderDir ?? "Packages/jp.lilxyzw.liltoon/Shader").Replace('\\', '/').TrimEnd('/');
 
@@ -234,7 +305,7 @@ namespace OpenAvatarShield.Editor
             }
 
             // 5. Inject official lilToon hooks inside HLSLINCLUDE before lilToon's common headers
-            string hookBlock = BuildLilToonHookBlock(mode);
+            string hookBlock = BuildLilToonHookBlock(mode, oasIncludePath);
             if (Regex.IsMatch(result, @"\bHLSLINCLUDE\b"))
             {
                 result = Regex.Replace(
@@ -263,14 +334,17 @@ namespace OpenAvatarShield.Editor
             return "// Auto-generated by OpenAvatarShield LilToonAdapter. Safe to delete & regenerate.\n" + result;
         }
 
-        private static string BuildLilToonHookBlock(ShieldMode mode)
+        private static string BuildLilToonHookBlock(ShieldMode mode, string oasIncludePath = null)
         {
             if (mode == ShieldMode.OscDualSymmetric)
             {
+                string inc = string.IsNullOrEmpty(oasIncludePath)
+                    ? "Packages/dev.open-avatar-shield.vrc/Shaders/Include/OpenAvatarShieldOsc.hlsl"
+                    : oasIncludePath;
                 return
                     "            // --- OpenAvatarShield lilToon Companion Hooks (OSC XTEA) ---\n" +
                     "            #define OAS_SKIP_UNIFORM_DECLARATIONS\n" +
-                    "            #include \"Packages/dev.open-avatar-shield.vrc/Shaders/Include/OpenAvatarShieldOsc.hlsl\"\n" +
+                    $"            #include \"{inc}\"\n" +
                     "            #define LIL_REQUIRE_APP_NORMAL\n" +
                     "            #define LIL_REQUIRE_APP_TANGENT\n" +
                     "            #define LIL_REQUIRE_APP_TEXCOORD3\n" +
@@ -284,10 +358,13 @@ namespace OpenAvatarShield.Editor
                     "            // ------------------------------------------------------------";
             }
 
+            string offInc = string.IsNullOrEmpty(oasIncludePath)
+                ? "Packages/dev.open-avatar-shield.vrc/Shaders/Include/OpenAvatarShield.hlsl"
+                : oasIncludePath;
             return
                 "            // --- OpenAvatarShield lilToon Companion Hooks (Offline LUT) ---\n" +
                 "            #define OAS_SKIP_UNIFORM_DECLARATIONS\n" +
-                "            #include \"Packages/dev.open-avatar-shield.vrc/Shaders/Include/OpenAvatarShield.hlsl\"\n" +
+                $"            #include \"{offInc}\"\n" +
                 "            #define LIL_REQUIRE_APP_NORMAL\n" +
                 "            #define LIL_REQUIRE_APP_TANGENT\n" +
                 "            #define LIL_REQUIRE_APP_TEXCOORD3\n" +

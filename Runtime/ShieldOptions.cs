@@ -79,13 +79,13 @@ namespace OpenAvatarShield.Runtime
         [Tooltip("OSC synced Float parameter prefix (8 parameters: <prefix>0 .. <prefix>7, 64/256 sync bits).")]
         public string oscParamPrefix = "OAS_K_";
 
-        [Tooltip("Path to the encrypted local key vault relative to Unity project root (MUST be outside Assets/).")]
+        [Tooltip("Path to the encrypted local key vault (relative to Unity project root or absolute; unreferenced .json files are never packed into .vrca).")]
         public string vaultFilePath = "OpenAvatarShieldVault/vault.oas.json";
 
         [Tooltip("Optional passphrase for the local vault. Prefer entering via the Inspector password box (EditorPrefs); stripped in Resolving and NEVER written to .vrca.")]
         public string vaultPassphrase = "";
 
-        [Tooltip("If enabled, unlocks locally ONLY in Unity Editor Play Mode (!isBuildingPlayer) for quick preview. Upload builds are ALWAYS locked (0.0).")]
+        [Tooltip("If enabled, unlocks locally ONLY in Unity Editor Play Mode (Application.isPlaying && !isBuildingPlayer) for quick preview. Upload builds are ALWAYS locked (0.0).")]
         public bool allowPlayModeLocalUnlock = false;
 
         [Header("TBN Mesh & 0-CRT Texture Encryption")]

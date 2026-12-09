@@ -69,7 +69,7 @@ namespace OpenAvatarShield.Editor
                         {
                             if (state.Options.autoAdaptLilToon && LilToonAdapter.IsStockLilToonShader(clone.shader))
                             {
-                                Shader lilCompanion = LilToonAdapter.TryResolveCompanionShader(clone.shader, state.Mode);
+                                Shader lilCompanion = LilToonAdapter.TryResolveCompanionShader(clone.shader, state.Mode, allowGenerate: false);
                                 if (lilCompanion != null)
                                 {
                                     // Preserve 100% of lilToon's 700+ material properties losslessly!
@@ -80,8 +80,8 @@ namespace OpenAvatarShield.Editor
                                 else
                                 {
                                     Debug.LogWarning(
-                                        $"[OpenAvatarShield] Failed to resolve lilToon companion shader for '{clone.shader.name}'. " +
-                                        "Run Tools > OpenAvatarShield > Generate lilToon Companion Shaders.");
+                                        $"[OpenAvatarShield] 未找到 '{clone.shader.name}' 对应的 lilToon 附带着色器。" +
+                                        "请先在 Edit Mode 下点击 Inspector 里的「生成 / 刷新 lilToon 附带着色器」（或菜单 Tools > OpenAvatarShield）。");
                                 }
                             }
                             else if (fallbackShader != null)
@@ -127,6 +127,8 @@ namespace OpenAvatarShield.Editor
                             clone.SetFloat(MeshScramblePass.AmpScalePropertyName, 1.0f);
                         }
 
+                        context.AssetSaver.SaveAsset(clone);
+                        ObjectRegistry.RegisterReplacedObject(src, clone);
                         state.ClonedMaterials[src] = clone;
                     }
 

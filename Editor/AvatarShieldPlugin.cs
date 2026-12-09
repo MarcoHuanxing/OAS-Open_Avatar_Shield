@@ -80,14 +80,32 @@ namespace OpenAvatarShield.Editor
 
                     if (state.Options.fallbackReplacementObject != null)
                     {
-                        foreach (var r in state.Options.fallbackReplacementObject.GetComponentsInChildren<Renderer>(true))
+                        if (state.Options.fallbackReplacementObject.transform.IsChildOf(ctx.AvatarRootObject.transform))
                         {
-                            state.ExcludedRenderers.Add(r);
+                            foreach (var r in state.Options.fallbackReplacementObject.GetComponentsInChildren<Renderer>(true))
+                            {
+                                state.ExcludedRenderers.Add(r);
+                            }
+                        }
+                        else
+                        {
+                            Debug.LogWarning(
+                                $"[OpenAvatarShield] 替代模型对象 '{state.Options.fallbackReplacementObject.name}' 不是当前 Avatar 的子物体，已忽略。请将其拖入 Avatar 根节点下。");
+                            state.Options.fallbackReplacementObject = null;
                         }
                     }
                     if (state.Options.customProgressBarRenderer != null)
                     {
-                        state.ExcludedRenderers.Add(state.Options.customProgressBarRenderer);
+                        if (state.Options.customProgressBarRenderer.transform.IsChildOf(ctx.AvatarRootObject.transform))
+                        {
+                            state.ExcludedRenderers.Add(state.Options.customProgressBarRenderer);
+                        }
+                        else
+                        {
+                            Debug.LogWarning(
+                                $"[OpenAvatarShield] 自定义进度条渲染器 '{state.Options.customProgressBarRenderer.name}' 不是当前 Avatar 的子物体，已忽略。");
+                            state.Options.customProgressBarRenderer = null;
+                        }
                     }
 
                     if (state.Options.excludedRenderers != null)
@@ -101,6 +119,7 @@ namespace OpenAvatarShield.Editor
                         }
                     }
 
+                    state.IsPlayMode = Application.isPlaying && !BuildPipeline.isBuildingPlayer;
                     state.Mode = state.Options.mode;
                     state.EffectiveBlueprintId = ResolveBlueprintId(ctx.AvatarRootObject, state.Options);
 
@@ -114,6 +133,7 @@ namespace OpenAvatarShield.Editor
                             state.EffectiveBlueprintId,
                             state.Options.customSalt);
                         state.LutTexture = KeyDerivation.CreatePermLutTexture(state.Secrets);
+                        ctx.AssetSaver.SaveAsset(state.LutTexture);
                     }
 
                     state.Enabled = true;
@@ -166,6 +186,12 @@ namespace OpenAvatarShield.Editor
                 });
         }
 
+        protected override void OnUnhandledException(Exception e)
+        {
+            Debug.LogException(e);
+            ErrorReport.ReportException(e);
+        }
+
         private static void InitializeOscDualSymmetric(ShieldBuildContext state)
         {
             byte[] limbs = XteaCipher.GenerateRandomKey56();
@@ -190,9 +216,22 @@ namespace OpenAvatarShield.Editor
                 ? (basePrefix + shortSaltHex + "_")
                 : basePrefix;
 
+            if (state.IsPlayMode)
+            {
+                state.VaultSavedPath = "(Play Mode 内存临时密钥，未写入磁盘)";
+                Debug.Log("[OpenAvatarShield] Play Mode 本地预览：已使用临时内存密钥（不会覆盖本地密钥库文件）。");
+                return;
+            }
+
             string passphrase = !string.IsNullOrEmpty(state.Options.vaultPassphrase)
                 ? state.Options.vaultPassphrase
                 : EditorPrefs.GetString(EditorPrefsPassphraseKey, string.Empty);
+
+            if (string.IsNullOrEmpty(passphrase))
+            {
+                Debug.LogError(
+                    "[OpenAvatarShield] 本地密钥库口令为空！请先在 Inspector 的「本地密钥库口令」密码框输入口令后再上传/构建。");
+            }
 
             string vaultPath = VaultCrypto.ResolveSafeVaultPath(state.Options.vaultFilePath);
             VaultCrypto.SaveOrUpdateVaultEntry(

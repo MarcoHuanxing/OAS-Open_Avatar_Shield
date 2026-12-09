@@ -1,3 +1,5 @@
+using System;
+using System.IO;
 using OpenAvatarShield.Runtime;
 using UnityEditor;
 using UnityEngine;
@@ -101,6 +103,7 @@ namespace OpenAvatarShield.Editor.Inspector
             // ---- lilToon One-Click Helper ----
             if (LilToonAdapter.IsLilToonInstalled())
             {
+                bool hasLilCompanion = LilToonAdapter.HasGeneratedCompanionShader(mode);
                 EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
                 EditorGUILayout.LabelField($"检测到原版 lilToon（模型命中 {lilToonMaterialCount} 个材质）", EditorStyles.miniLabel);
                 if (GUILayout.Button("生成 / 刷新 lilToon 附带着色器", GUILayout.Width(210)))
@@ -109,6 +112,13 @@ namespace OpenAvatarShield.Editor.Inspector
                     Debug.Log($"[OpenAvatarShield] 已为 {mode} 模式生成 {generated} 个 lilToon 附带着色器。");
                 }
                 EditorGUILayout.EndHorizontal();
+
+                if (config.options.autoAdaptLilToon && lilToonMaterialCount > 0 && !hasLilCompanion)
+                {
+                    EditorGUILayout.HelpBox(
+                        "当前模式尚未生成 lilToon 附带着色器。请先在 Edit Mode 点击上方「生成 / 刷新 lilToon 附带着色器」后再进入 Play Mode 或上传。",
+                        MessageType.Warning);
+                }
             }
 
             if (compatibleCount == 0 && totalRenderers > 0)
@@ -151,7 +161,64 @@ namespace OpenAvatarShield.Editor.Inspector
 
                     if (string.IsNullOrEmpty(newPass) && string.IsNullOrEmpty(config.options.vaultPassphrase))
                     {
-                        EditorGUILayout.HelpBox("请先在上方密码框输入一个本地密钥库口令（进游戏在 OSC 助手里输入同一口令解锁）。", MessageType.Warning);
+                        EditorGUILayout.HelpBox("请先在上方密码框输入一个本地密钥库口令（正式上传必填；Play Mode 预览留空会使用临时内存密钥）。", MessageType.Warning);
+                    }
+
+                    SerializedProperty vaultPathProp = opt.FindPropertyRelative("vaultFilePath");
+                    if (vaultPathProp != null)
+                    {
+                        EditorGUILayout.BeginHorizontal();
+                        EditorGUILayout.PropertyField(
+                            vaultPathProp,
+                            new GUIContent("密钥库保存路径", "相对 Unity 工程根目录或绝对路径（放到 Assets 内也可，不会被编译进 .vrca）。"));
+                        if (GUILayout.Button("选择...", GUILayout.Width(58)))
+                        {
+                            string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+                            string currentResolved = VaultCrypto.ResolveSafeVaultPath(vaultPathProp.stringValue);
+                            string initDir = Path.GetDirectoryName(currentResolved);
+                            if (string.IsNullOrEmpty(initDir) || !Directory.Exists(initDir))
+                            {
+                                initDir = projectRoot;
+                            }
+                            string picked = EditorUtility.SaveFilePanel(
+                                "选择 OpenAvatarShield 密钥库保存位置",
+                                initDir,
+                                "vault.oas.json",
+                                "json");
+                            if (!string.IsNullOrEmpty(picked))
+                            {
+                                string fullPicked = Path.GetFullPath(picked);
+                                string rootWithSep = projectRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                                    + Path.DirectorySeparatorChar;
+                                if (fullPicked.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    vaultPathProp.stringValue = fullPicked.Substring(rootWithSep.Length).Replace('\\', '/');
+                                }
+                                else
+                                {
+                                    vaultPathProp.stringValue = fullPicked;
+                                }
+                            }
+                        }
+                        EditorGUILayout.EndHorizontal();
+
+                        string resolvedVault = VaultCrypto.ResolveSafeVaultPath(vaultPathProp.stringValue);
+                        if (VaultCrypto.IsInsideResources(resolvedVault))
+                        {
+                            EditorGUILayout.HelpBox(
+                                $"实际保存位置: {resolvedVault}\n路径位于 Resources 文件夹下，建议移出 Resources 以免被打包。",
+                                MessageType.Warning);
+                        }
+                        else if (VaultCrypto.IsInsideAssets(resolvedVault))
+                        {
+                            EditorGUILayout.HelpBox(
+                                $"实际保存位置: {resolvedVault}\n位于 Assets 内：未被引用的 .json 不会被编译进 .vrca；分享整个工程或传 Git 时注意排除。",
+                                MessageType.Info);
+                        }
+                        else
+                        {
+                            EditorGUILayout.LabelField($"实际保存位置: {resolvedVault}", EditorStyles.miniLabel);
+                        }
                     }
 
                     SerializedProperty lockedProp = opt.FindPropertyRelative("lockedMode");
@@ -251,7 +318,6 @@ namespace OpenAvatarShield.Editor.Inspector
                 if (mode == ShieldMode.OscDualSymmetric)
                 {
                     DrawProp(opt, "oscParamPrefix", "OSC 参数名前缀", "生成 8 个 Float 参数 <前缀>0..7，默认 OAS_K_。");
-                    DrawProp(opt, "vaultFilePath", "密钥库保存路径（须在 Assets 外）", "相对 Unity 工程根目录的路径，默认 OpenAvatarShieldVault/vault.oas.json。");
                 }
                 else
                 {

@@ -344,13 +344,6 @@ namespace OpenAvatarShield.Editor
                 : ScriptableObject.CreateInstance<VRCExpressionParameters>();
             exprParams.name = (descriptor.expressionParameters != null ? descriptor.expressionParameters.name : "OAS_Params") + "_OAS";
 
-            bool useFallbackPresentation = state.Options.lockedMode == LockedPresentationMode.FallbackAndProgressBar;
-            string progParamName = prefix + "Prog";
-            if (useFallbackPresentation)
-            {
-                nameSet.Add(progParamName);
-            }
-
             var list = new List<VRCExpressionParameters.Parameter>();
             if (exprParams.parameters != null)
             {

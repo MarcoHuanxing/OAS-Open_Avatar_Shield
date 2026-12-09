@@ -266,12 +266,30 @@ namespace OpenAvatarShield.Editor
                     return pm.blueprintId.Trim();
                 }
 #endif
-                Debug.LogWarning(
-                    $"[OpenAvatarShield] PipelineManager.blueprintId is empty on '{avatarRoot.name}'. " +
-                    "Falling back to avatar root name. Upload once or set overrideBlueprintId for stable blueprint binding.");
+                string stableName = StableRootName(avatarRoot);
+                if (WarnedBlueprintNames.Add(stableName))
+                {
+                    Debug.LogWarning(
+                        $"[OpenAvatarShield] PipelineManager.blueprintId 为空（'{stableName}'），已回退使用模型名作为蓝图 ID（正常现象，仅提示一次）。" +
+                        "上传一次或填写「手动指定蓝图 ID」可固定绑定。");
+                }
             }
 
-            return avatarRoot != null ? avatarRoot.name : "OpenAvatarShield_Default";
+            return avatarRoot != null ? StableRootName(avatarRoot) : "OpenAvatarShield_Default";
+        }
+
+        private static readonly System.Collections.Generic.HashSet<string> WarnedBlueprintNames =
+            new System.Collections.Generic.HashSet<string>();
+
+        // Play Mode / NDMF clones append "(Clone)"; strip it so the fallback ID matches the Edit Mode name.
+        private static string StableRootName(GameObject root)
+        {
+            string n = root.name;
+            while (n.EndsWith("(Clone)", StringComparison.Ordinal))
+            {
+                n = n.Substring(0, n.Length - "(Clone)".Length).TrimEnd();
+            }
+            return n;
         }
     }
 }

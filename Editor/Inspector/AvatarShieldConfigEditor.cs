@@ -113,7 +113,7 @@ namespace OpenAvatarShield.Editor.Inspector
                 bool hasLilCompanion = LilToonAdapter.HasGeneratedCompanionShader(mode);
                 EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
                 string lilLabel = hasLilCompanion
-                    ? $"检测到原版 lilToon（命中 {lilToonMaterialCount} 个材质 · V4 已就绪）"
+                    ? $"检测到原版 lilToon（命中 {lilToonMaterialCount} 个材质 · V5 已就绪）"
                     : $"检测到原版 lilToon（模型命中 {lilToonMaterialCount} 个材质）";
                 EditorGUILayout.LabelField(lilLabel, EditorStyles.miniLabel);
                 if (GUILayout.Button("生成 / 刷新 lilToon 附带着色器", GUILayout.Width(210)))
@@ -139,7 +139,7 @@ namespace OpenAvatarShield.Editor.Inspector
                 {
                     string health = LilToonAdapter.GetCompanionHealthSummary(mode);
                     string errMsg =
-                        $"lilToon V4 附带着色器未就绪：{health}\n" +
+                        $"lilToon V5 附带着色器未就绪：{health}\n" +
                         "请先在 Edit Mode 点击上方「生成 / 刷新 lilToon 附带着色器」，确认 Console 打印「编译错误=0, 缺属性=0」后再进入 Play Mode 或上传。";
                     EditorGUILayout.HelpBox(errMsg, MessageType.Error);
                 }

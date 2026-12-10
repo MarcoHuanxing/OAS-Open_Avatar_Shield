@@ -85,6 +85,7 @@ namespace OpenAvatarShield.Editor
                 state.ProtectedRenderers.Add(smr);
                 state.ScrambledMeshCount++;
                 state.ScrambledVertexCount += displacedCount;
+                CheckRestPoseBoneScales(smr, cloned);
             }
 
             // 2. Static MeshRenderers (optional)
@@ -385,6 +386,52 @@ namespace OpenAvatarShield.Editor
         {
             b.Expand(new Vector3(margin * 2f, margin * 2f, margin * 2f));
             return b;
+        }
+
+        private static void CheckRestPoseBoneScales(SkinnedMeshRenderer smr, Mesh mesh)
+        {
+            if (smr == null || mesh == null)
+            {
+                return;
+            }
+            Transform[] bones = smr.bones;
+            Matrix4x4[] bindposes = mesh.bindposes;
+            if (bones == null || bindposes == null)
+            {
+                return;
+            }
+            int count = Mathf.Min(bones.Length, bindposes.Length);
+            Matrix4x4 smrW2L = smr.transform.worldToLocalMatrix;
+            float maxDev = 0f;
+            string worstBone = null;
+            Vector3 worstScale = Vector3.one;
+
+            for (int b = 0; b < count; b++)
+            {
+                Transform bone = bones[b];
+                if (bone == null)
+                {
+                    continue;
+                }
+                Matrix4x4 m = smrW2L * bone.localToWorldMatrix * bindposes[b];
+                float sx = m.GetColumn(0).magnitude;
+                float sy = m.GetColumn(1).magnitude;
+                float sz = m.GetColumn(2).magnitude;
+                float dev = Mathf.Max(Mathf.Abs(sx - 1f), Mathf.Max(Mathf.Abs(sy - 1f), Mathf.Abs(sz - 1f)));
+                if (dev > maxDev)
+                {
+                    maxDev = dev;
+                    worstBone = bone.name;
+                    worstScale = new Vector3(sx, sy, sz);
+                }
+            }
+
+            if (maxDev > 0.02f)
+            {
+                Debug.LogWarning(
+                    $"[OpenAvatarShield] 检测到 SkinnedMeshRenderer '{smr.name}' 存在非 1.0 绑定姿态骨骼缩放：" +
+                    $"最大偏差骨骼 '{worstBone}' scale=({worstScale.x:F3},{worstScale.y:F3},{worstScale.z:F3})，可能导致局部顶点存在微小残差。");
+            }
         }
     }
 }

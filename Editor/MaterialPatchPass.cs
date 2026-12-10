@@ -38,6 +38,14 @@ namespace OpenAvatarShield.Editor
 
             string requiredProp = MeshScramblePass.GetRequiredPropertyName(state.Mode);
             bool loggedStaleLilToonError = false;
+            bool loggedFirstPatchedSample = false;
+
+            if (state.IsPlayMode && !state.Options.allowPlayModeLocalUnlock)
+            {
+                Debug.LogWarning(
+                    "[OpenAvatarShield] 当前未勾选「允许 Play Mode 本地预览解锁」，材质密钥已按锁定态写入 0（Play Mode 下网格保持破碎属正常加密效果）。" +
+                    "如需在 Play Mode 本地预览解锁后的平滑模型，请勾选「允许 Play Mode 本地预览解锁」后重进 Play Mode。");
+            }
 
             foreach (var renderer in state.ProtectedRenderers)
             {
@@ -75,7 +83,7 @@ namespace OpenAvatarShield.Editor
                                     loggedStaleLilToonError = true;
                                     string health = LilToonAdapter.GetCompanionHealthSummary(state.Mode);
                                     Debug.LogError(
-                                        $"[OpenAvatarShield] lilToon V4 附带着色器未就绪（{health}）。" +
+                                        $"[OpenAvatarShield] lilToon V5 附带着色器未就绪（{health}）。" +
                                         "请先退出运行模式，在 AvatarShieldConfig 上点击「生成 / 刷新 lilToon 附带着色器」，确认 Console 打印「编译错误=0, 缺属性=0」后再进入 Play Mode！");
                                 }
 
@@ -96,7 +104,7 @@ namespace OpenAvatarShield.Editor
                                 else
                                 {
                                     Debug.LogError(
-                                        $"[OpenAvatarShield] 未找到 '{src.shader.name}' 对应的 lilToon V4 附带着色器。" +
+                                        $"[OpenAvatarShield] 未找到 '{src.shader.name}' 对应的 lilToon V5 附带着色器。" +
                                         "请先在 Edit Mode 下点击 Inspector 里的「生成 / 刷新 lilToon 附带着色器」（或菜单 Tools > OpenAvatarShield）。");
                                 }
                             }
@@ -182,6 +190,44 @@ namespace OpenAvatarShield.Editor
                         if (clone.HasProperty(MeshScramblePass.AmpScalePropertyName))
                         {
                             clone.SetFloat(MeshScramblePass.AmpScalePropertyName, 1.0f);
+                        }
+
+                        if (!loggedFirstPatchedSample)
+                        {
+                            loggedFirstPatchedSample = true;
+                            string shPath = clone.shader != null ? AssetDatabase.GetAssetPath(clone.shader) : "null";
+                            if (state.Mode == ShieldMode.OscDualSymmetric)
+                            {
+                                float[] gotKeys = new float[8];
+                                for (int b = 0; b < 8; b++)
+                                {
+                                    string kp = MeshScramblePass.KeyPropertyName + b;
+                                    gotKeys[b] = clone.HasProperty(kp) ? clone.GetFloat(kp) : -1f;
+                                }
+                                float gotSaltLo = clone.HasProperty(MeshScramblePass.OscSaltLoPropertyName)
+                                    ? clone.GetFloat(MeshScramblePass.OscSaltLoPropertyName) : -1f;
+                                float gotSaltHi = clone.HasProperty(MeshScramblePass.OscSaltHiPropertyName)
+                                    ? clone.GetFloat(MeshScramblePass.OscSaltHiPropertyName) : -1f;
+                                float gotAmp = clone.HasProperty(MeshScramblePass.AmpScalePropertyName)
+                                    ? clone.GetFloat(MeshScramblePass.AmpScalePropertyName) : -1f;
+                                string gotKeyStr = string.Join(",", gotKeys);
+                                string expKeyStr = string.Join(",", state.OscKeyLimbs);
+                                Debug.Log(
+                                    $"[OpenAvatarShield] 首材质诊断 mat='{clone.name}', shader='{clone.shader?.name}' ('{shPath}'), " +
+                                    $"playModeDirectUnlock={playModeDirectUnlock} (IsPlayMode={state.IsPlayMode}, allowPlayModeLocalUnlock={state.Options.allowPlayModeLocalUnlock}), " +
+                                    $"Keys=[{gotKeyStr}] (expected=[{expKeyStr}]), Salt=({gotSaltLo},{gotSaltHi}), AmpScale={gotAmp}");
+                            }
+                            else
+                            {
+                                float gotKey = clone.HasProperty(MeshScramblePass.KeyPropertyName)
+                                    ? clone.GetFloat(MeshScramblePass.KeyPropertyName) : -1f;
+                                float gotAmp = clone.HasProperty(MeshScramblePass.AmpScalePropertyName)
+                                    ? clone.GetFloat(MeshScramblePass.AmpScalePropertyName) : -1f;
+                                Debug.Log(
+                                    $"[OpenAvatarShield] 首材质诊断 mat='{clone.name}', shader='{clone.shader?.name}' ('{shPath}'), " +
+                                    $"playModeDirectUnlock={playModeDirectUnlock} (IsPlayMode={state.IsPlayMode}, allowPlayModeLocalUnlock={state.Options.allowPlayModeLocalUnlock}), " +
+                                    $"Key={gotKey} (expected={state.Secrets.TargetKey}), AmpScale={gotAmp}");
+                            }
                         }
 
                         context.AssetSaver.SaveAsset(clone);

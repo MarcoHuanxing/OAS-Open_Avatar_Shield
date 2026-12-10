@@ -204,7 +204,7 @@ def test_repo_hlsl_and_cs_hooks() -> None:
     adapter_cs = adapter_path.read_text(encoding="utf-8")
     assert "Hidden/lilToonCutoutOutline" in adapter_cs
     assert "TransformLilToonShaderSource" in adapter_cs
-    assert "OAS_LILTOON_GEN_V4" in adapter_cs
+    assert "OAS_LILTOON_GEN_V5" in adapter_cs
     assert "lilCustomShaderDatas.lilblock" in adapter_cs
     assert "lilCustomShaderProperties.lilblock" in adapter_cs
     assert "lilCustomShaderInsert.lilblock" in adapter_cs
@@ -219,16 +219,19 @@ def test_repo_hlsl_and_cs_hooks() -> None:
     assert "DescribeShaderDiagnostics" in adapter_cs
     assert "GetCompanionHealthSummary" in adapter_cs
     assert "float3 _oasPos = positionOS.xyz;" in adapter_cs
+    assert "OAS_SYNC_INPUT_POS" in adapter_cs
+    assert "input.positionOS.xyz = (p);" in adapter_cs
 
     mp_cs = (REPO_ROOT / "Editor/MaterialPatchPass.cs").read_text(encoding="utf-8")
     assert "new Material(targetShader)" in mp_cs and "CopyPropertiesFromMaterial(src)" in mp_cs
     assert "hasPropBeforeCopy" in mp_cs
     assert "DescribeShaderDiagnostics" in mp_cs
     assert "GetCompanionHealthSummary" in mp_cs
+    assert "loggedFirstPatchedSample" in mp_cs
 
     ed_cs = (REPO_ROOT / "Editor/Inspector/AvatarShieldConfigEditor.cs").read_text(encoding="utf-8")
     assert "GetCompanionHealthSummary" in ed_cs
-    assert "V4 已就绪" in ed_cs
+    assert "V5 已就绪" in ed_cs
 
     print("[PASS] Test 3 (Repo HLSL/Shader/LilToonAdapter V4 .lilcontainer + MaterialVariant hooks): verified")
 

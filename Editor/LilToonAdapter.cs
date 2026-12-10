@@ -20,7 +20,7 @@ namespace OpenAvatarShield.Editor
     internal static class LilToonAdapter
     {
         public const string GeneratedRootAssetDir = "Assets/OpenAvatarShield_Generated/lilToon";
-        public const string GeneratorVersionMarker = "OAS_LILTOON_GEN_V4";
+        public const string GeneratorVersionMarker = "OAS_LILTOON_GEN_V5";
 
         internal sealed class VariantSpec
         {
@@ -275,8 +275,8 @@ namespace OpenAvatarShield.Editor
             {
                 bool hasLegacy = Directory.Exists(outAbsDir) && Directory.GetFiles(outAbsDir, "OAS_lilToon_*.shader").Length > 0;
                 return hasLegacy
-                    ? $"检测到旧版 V1/V2/V3 .shader 文件但缺少 V4 容器 '{outlineContainerPath}'"
-                    : $"尚未生成 V4 容器 '{outlineContainerPath}'";
+                    ? $"检测到旧版 V1/V2/V3 .shader 文件但缺少 V5 容器 '{outlineContainerPath}'"
+                    : $"尚未生成 V5 容器 '{outlineContainerPath}'";
             }
 
             Shader passOpaqueSh = AssetDatabase.LoadAssetAtPath<Shader>(GetPassAssetPath("ltspass_opaque.lilcontainer", mode));
@@ -318,7 +318,7 @@ namespace OpenAvatarShield.Editor
                 return $"custom.hlsl 缺失或非 {GeneratorVersionMarker} 版本";
             }
 
-            return "V4 (.lilcontainer) 已就绪";
+            return "V5 (.lilcontainer) 已就绪";
         }
 
         public static string DescribeShaderDiagnostics(Shader sh, string requiredProp)
@@ -456,20 +456,18 @@ namespace OpenAvatarShield.Editor
             string oasIncludePath = ResolveOasIncludePath(mode);
             var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
-            // Stage 0: Clean stale generated files (old V1/V2/V3 .shader or .lilcontainer files) so zero name collisions occur
+            // Stage 0: Clean ONLY legacy V1/V2/V3 OAS_lilToon_* files so zero name collisions occur,
+            // while overwriting existing V4/V5 .lilcontainer/.lilblock/.hlsl files in place to preserve
+            // .meta GUIDs (so pre-generated *_OAS.mat materials upgrade automatically without Missing Shader).
             bool deletedAny = false;
             if (Directory.Exists(outAbsDir))
             {
-                string[] existingFiles = Directory.GetFiles(outAbsDir, "*.*");
+                string[] existingFiles = Directory.GetFiles(outAbsDir, "OAS_lilToon_*.*");
                 for (int i = 0; i < existingFiles.Length; i++)
                 {
                     string fn = Path.GetFileName(existingFiles[i]);
-                    bool isLegacy = fn.StartsWith("OAS_lilToon_", StringComparison.OrdinalIgnoreCase);
-                    bool isManagedExt = fn.EndsWith(".shader", StringComparison.OrdinalIgnoreCase) ||
-                        fn.EndsWith(".lilcontainer", StringComparison.OrdinalIgnoreCase) ||
-                        fn.EndsWith(".lilblock", StringComparison.OrdinalIgnoreCase) ||
-                        fn.EndsWith(".hlsl", StringComparison.OrdinalIgnoreCase);
-                    if ((forceRegenerate && isManagedExt) || isLegacy)
+                    if (fn.EndsWith(".shader", StringComparison.OrdinalIgnoreCase) ||
+                        fn.EndsWith(".lilcontainer", StringComparison.OrdinalIgnoreCase))
                     {
                         if (AssetDatabase.DeleteAsset(outAssetDir + "/" + fn))
                         {
@@ -502,13 +500,27 @@ namespace OpenAvatarShield.Editor
 
             Directory.CreateDirectory(outAbsDir);
 
-            // Stage 1: Write & refresh the 5 shared official lilToon custom shader support files FIRST
-            File.WriteAllText(Path.Combine(outAbsDir, "lilCustomShaderDatas.lilblock"), BuildDatasBlock(mode), utf8NoBom);
-            File.WriteAllText(Path.Combine(outAbsDir, "lilCustomShaderProperties.lilblock"), BuildPropertiesBlock(mode), utf8NoBom);
-            File.WriteAllText(Path.Combine(outAbsDir, "lilCustomShaderInsert.lilblock"), "#include \"custom_insert.hlsl\"\n", utf8NoBom);
-            File.WriteAllText(Path.Combine(outAbsDir, "custom.hlsl"), BuildCustomHlsl(mode), utf8NoBom);
-            File.WriteAllText(Path.Combine(outAbsDir, "custom_insert.hlsl"), BuildCustomInsertHlsl(oasIncludePath), utf8NoBom);
+            // Stage 1: Write, refresh & force-reimport the 5 shared official lilToon custom shader support files FIRST
+            string[] supportFileNames =
+            {
+                "lilCustomShaderDatas.lilblock",
+                "lilCustomShaderProperties.lilblock",
+                "lilCustomShaderInsert.lilblock",
+                "custom.hlsl",
+                "custom_insert.hlsl"
+            };
+            File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[0]), BuildDatasBlock(mode), utf8NoBom);
+            File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[1]), BuildPropertiesBlock(mode), utf8NoBom);
+            File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[2]), "#include \"custom_insert.hlsl\"\n", utf8NoBom);
+            File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[3]), BuildCustomHlsl(mode), utf8NoBom);
+            File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[4]), BuildCustomInsertHlsl(oasIncludePath), utf8NoBom);
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            for (int i = 0; i < supportFileNames.Length; i++)
+            {
+                AssetDatabase.ImportAsset(
+                    outAssetDir + "/" + supportFileNames[i],
+                    ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            }
 
             // Stage 2: Write, force-reimport, and register the 3 official ltspass_*.lilcontainer pass-provider files
             var passPaths = new List<string>(3);
@@ -565,13 +577,13 @@ namespace OpenAvatarShield.Editor
                     errCount++;
                     var mainObj = AssetDatabase.LoadMainAssetAtPath(p);
                     string typeName = mainObj != null ? mainObj.GetType().FullName : "null";
-                    Debug.LogError($"[OpenAvatarShield] lilToon V4 容器 '{p}' 导入后不是 Shader（MainAsset={typeName}）。");
+                    Debug.LogError($"[OpenAvatarShield] lilToon V5 容器 '{p}' 导入后不是 Shader（MainAsset={typeName}）。");
                 }
                 else if (ShaderUtil.ShaderHasError(sh))
                 {
                     errCount++;
                     Debug.LogError(
-                        $"[OpenAvatarShield] lilToon V4 附带着色器编译失败 '{sh.name}' ({p}): {DescribeShaderDiagnostics(sh, requiredProp)}");
+                        $"[OpenAvatarShield] lilToon V5 附带着色器编译失败 '{sh.name}' ({p}): {DescribeShaderDiagnostics(sh, requiredProp)}");
                 }
             }
 
@@ -599,7 +611,7 @@ namespace OpenAvatarShield.Editor
             }
 
             Debug.Log(
-                $"[OpenAvatarShield] lilToon V4 (.lilcontainer) 附带着色器生成完成：{passPaths.Count} 个 Pass + " +
+                $"[OpenAvatarShield] lilToon V5 (.lilcontainer) 附带着色器生成完成：{passPaths.Count} 个 Pass + " +
                 $"{wrapperPaths.Count} 个外壳（编译错误={errCount}, 缺属性={missingPropCount}）。");
 
             return passPaths.Count + wrapperPaths.Count;
@@ -713,7 +725,7 @@ namespace OpenAvatarShield.Editor
                     "    float _OasSaltLo; float _OasSaltHi; float _OasAmplitudeScale;\n" +
                     "\n" +
                     "#define LIL_CUSTOM_VERTEX_OS \\\n" +
-                    "    { float3 _oasPos = positionOS.xyz; OasOscDecryptVertexWithParams(_oasPos, input.normalOS, input.tangentOS, float4(input.uv3, input.uv4), _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi, _OasAmplitudeScale); positionOS.xyz = _oasPos; }\n";
+                    "    { float3 _oasPos = positionOS.xyz; OasOscDecryptVertexWithParams(_oasPos, input.normalOS, input.tangentOS, float4(input.uv3, input.uv4), _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi, _OasAmplitudeScale); positionOS.xyz = _oasPos; OAS_SYNC_INPUT_POS(_oasPos); }\n";
             }
 
             return
@@ -730,7 +742,7 @@ namespace OpenAvatarShield.Editor
                 "    sampler2D _OasPermLUT;\n" +
                 "\n" +
                 "#define LIL_CUSTOM_VERTEX_OS \\\n" +
-                "    { float3 _oasPos = positionOS.xyz; OasDecryptVertexWithParams(_oasPos, input.normalOS, input.tangentOS, float4(input.uv3, input.uv4), _OasPermLUT, _OasKey, _OasAmplitudeScale); positionOS.xyz = _oasPos; }\n";
+                "    { float3 _oasPos = positionOS.xyz; OasDecryptVertexWithParams(_oasPos, input.normalOS, input.tangentOS, float4(input.uv3, input.uv4), _OasPermLUT, _OasKey, _OasAmplitudeScale); positionOS.xyz = _oasPos; OAS_SYNC_INPUT_POS(_oasPos); }\n";
         }
 
         private static string BuildCustomInsertHlsl(string oasIncludePath)
@@ -738,7 +750,14 @@ namespace OpenAvatarShield.Editor
             return
                 $"// {GeneratorVersionMarker} - OpenAvatarShield HLSL Include\n" +
                 "#define OAS_SKIP_UNIFORM_DECLARATIONS\n" +
-                $"#include \"{oasIncludePath}\"\n";
+                $"#include \"{oasIncludePath}\"\n" +
+                "#ifndef OAS_SYNC_INPUT_POS\n" +
+                "    #if defined(LIL_PASS_MOTIONVECTORS)\n" +
+                "        #define OAS_SYNC_INPUT_POS(p)\n" +
+                "    #else\n" +
+                "        #define OAS_SYNC_INPUT_POS(p) input.positionOS.xyz = (p);\n" +
+                "    #endif\n" +
+                "#endif\n";
         }
 
         private static string ResolveOasIncludePath(ShieldMode mode)
@@ -818,7 +837,7 @@ namespace OpenAvatarShield.Editor
                 return;
             }
             int count = EnsureCompanionShadersGenerated(ShieldMode.OscDualSymmetric, forceRegenerate: true);
-            Debug.Log($"[OpenAvatarShield] Generated {count} lilToon V4 companion shader(s) for OSC XTEA mode under {GeneratedRootAssetDir}/OSC.");
+            Debug.Log($"[OpenAvatarShield] Generated {count} lilToon V5 companion shader(s) for OSC XTEA mode under {GeneratedRootAssetDir}/OSC.");
         }
 
         [MenuItem("Tools/OpenAvatarShield/Generate lilToon Companion Shaders (Offline LUT)")]
@@ -830,7 +849,7 @@ namespace OpenAvatarShield.Editor
                 return;
             }
             int count = EnsureCompanionShadersGenerated(ShieldMode.OfflineLut, forceRegenerate: true);
-            Debug.Log($"[OpenAvatarShield] Generated {count} lilToon V4 companion shader(s) for Offline LUT mode under {GeneratedRootAssetDir}/Offline.");
+            Debug.Log($"[OpenAvatarShield] Generated {count} lilToon V5 companion shader(s) for Offline LUT mode under {GeneratedRootAssetDir}/Offline.");
         }
 
         [MenuItem("Tools/OpenAvatarShield/Clean Generated lilToon Shaders")]

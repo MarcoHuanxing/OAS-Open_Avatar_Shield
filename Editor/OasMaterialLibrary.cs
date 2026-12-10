@@ -7,31 +7,6 @@ using UnityEngine;
 
 namespace OpenAvatarShield.Editor
 {
-    /// <summary>Persistent map: original (source) material -> generated OAS material asset.</summary>
-    internal sealed class OasMaterialMap : ScriptableObject
-    {
-        [Serializable]
-        public sealed class Entry
-        {
-            public Material source;
-            public Material generated;
-        }
-
-        public List<Entry> entries = new List<Entry>();
-
-        public Entry Find(Material src)
-        {
-            for (int i = 0; i < entries.Count; i++)
-            {
-                if (entries[i] != null && entries[i].source == src)
-                {
-                    return entries[i];
-                }
-            }
-            return null;
-        }
-    }
-
     /// <summary>
     /// Pre-generates real .mat assets (bound to the lilToon companion shader) for stock lilToon materials,
     /// so build time only swaps materials instead of resolving shaders on the fly.

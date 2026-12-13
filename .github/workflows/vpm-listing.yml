@@ -1,0 +1,124 @@
+name: Publish VPM Repository (ALCOM / VCC)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-vpm-listing:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build VPM package zip, index.json & landing page
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import zipfile
+          from pathlib import Path
+
+          repo_root = Path(".")
+          site_dir = repo_root / "_site"
+          site_dir.mkdir(parents=True, exist_ok=True)
+
+          pkg = json.loads((repo_root / "package.json").read_text(encoding="utf-8"))
+          pkg_name = pkg["name"]
+          pkg_ver = pkg["version"]
+          base_url = "https://marcohuanxing.github.io/OAS-Open_Avatar_Shield"
+          zip_name = f"{pkg_name}-{pkg_ver}.zip"
+          zip_path = site_dir / zip_name
+
+          excluded_top = {".git", ".github", "_site", "Companion", "Tests~", "docx", ".gitignore", ".DS_Store"}
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for path in sorted(repo_root.rglob("*")):
+                  if path.is_dir():
+                      continue
+                  rel = path.relative_to(repo_root)
+                  if rel.parts[0] in excluded_top or "__pycache__" in rel.parts:
+                      continue
+                  zf.write(path, rel.as_posix())
+
+          sha256 = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+          version_entry = dict(pkg)
+          version_entry["url"] = f"{base_url}/{zip_name}"
+          version_entry["zipSHA256"] = sha256
+
+          index_doc = {
+              "name": "OpenAvatarShield VPM Repository",
+              "author": "MarcoHuanxing",
+              "url": f"{base_url}/index.json",
+              "id": "dev.open-avatar-shield.vpm",
+              "packages": {
+                  pkg_name: {
+                      "versions": {
+                          pkg_ver: version_entry
+                      }
+                  }
+              }
+          }
+          (site_dir / "index.json").write_text(
+              json.dumps(index_doc, indent=2, ensure_ascii=False) + "\n",
+              encoding="utf-8",
+          )
+
+          add_url = f"vcc://vpm/addRepo?url={base_url}/index.json"
+          html = f"""<!doctype html>
+          <html lang="zh-CN">
+          <head>
+            <meta charset="utf-8" />
+            <meta name="viewport" content="width=device-width,initial-scale=1" />
+            <title>OpenAvatarShield VPM Repository</title>
+            <style>
+              body {{ font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; display: grid; place-items: center; min-height: 100vh; margin: 0; }}
+              .card {{ background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 32px; max-width: 560px; text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,.4); }}
+              h1 {{ margin: 0 0 8px; font-size: 1.6rem; }}
+              p {{ color: #94a3b8; line-height: 1.6; }}
+              a.btn {{ display: inline-block; margin-top: 16px; padding: 12px 24px; background: #0ea5e9; color: #0f172a; font-weight: 700; text-decoration: none; border-radius: 10px; }}
+              code {{ display: block; margin-top: 16px; padding: 10px 12px; background: #0b1220; border-radius: 8px; font-size: 0.85rem; word-break: break-all; color: #38bdf8; }}
+            </style>
+          </head>
+          <body>
+            <div class="card">
+              <h1>OpenAvatarShield (v{pkg_ver})</h1>
+              <p>VRChat NDMF 零 CRT 无损保护插件 VPM 存储库（支持 ALCOM 与 VRChat Creator Companion）。</p>
+              <a class="btn" href="{add_url}">一键添加到 ALCOM / VCC</a>
+              <code>{base_url}/index.json</code>
+            </div>
+          </body>
+          </html>
+          """
+          (site_dir / "index.html").write_text(html, encoding="utf-8")
+          print(f"Built {zip_name} (sha256={sha256})")
+          PY
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

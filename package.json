@@ -15,7 +15,8 @@
     "obfuscator"
   ],
   "author": {
-    "name": "OpenAvatarShield Contributors"
+    "name": "MarcoHuanxing",
+    "url": "https://github.com/MarcoHuanxing/OAS-Open_Avatar_Shield"
   },
   "vpmDependencies": {
     "nadena.dev.ndmf": "^1.6.0",

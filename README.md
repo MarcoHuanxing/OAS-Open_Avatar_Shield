@@ -20,10 +20,16 @@
 
 ## 三步快速上手
 
-### 第一步：在 Unity 里装插件并设口令
-1. 确认工程已安装 **NDMF (>= 1.6.0)** 和 **VRCSDK3 Avatars**。
-2. 在 Unity 菜单打开 `Window -> Package Manager`，点击左上角 `+ -> Add package from disk...`，选择本仓库里的 [package.json](package.json)。
-3. 选中你的 Avatar 根节点，点击 `Add Component`，添加 **`OpenAvatarShield/Avatar Shield Config`**。
+### 第一步：通过 ALCOM / VCC 添加存储库安装并设口令
+1. **添加 VPM 存储库**（任选一种方式）：
+   - **一键添加**：点击 [**一键添加到 ALCOM / VCC**](vcc://vpm/addRepo?url=https://marcohuanxing.github.io/OAS-Open_Avatar_Shield/index.json)
+   - **手动添加**：打开 **ALCOM** 或 **VRChat Creator Companion (VCC)**，进入 `Settings -> Packages -> Add Repository`（ALCOM 为「设置 → 存储库 → 添加存储库」），粘贴下方地址并确认：
+     ```text
+     https://marcohuanxing.github.io/OAS-Open_Avatar_Shield/index.json
+     ```
+2. 在你的 VRChat Avatar 项目中点击 **管理项目（Manage Project）**，找到 **`OpenAvatarShield`** 点击 `+` 安装（会自动拉取所需依赖 `NDMF >= 1.6.0`）。
+   - *（本地离线开发备用：也可在 Unity `Window -> Package Manager -> + -> Add package from disk...` 选择本仓库里的 [package.json](package.json)。）*
+3. 打开 Unity，选中你的 Avatar 根节点，点击 `Add Component`，添加 **`OpenAvatarShield/Avatar Shield Config`**。
 4. 在 Inspector 的 **「本地密钥库口令」** 密码框里输入一个你自己记住的密码（只存在本机，不会写进场景或上传包）。
 5. 如果模型用了原版 **`lilToon`**，点一下 Inspector 上方的 **「生成 / 刷新 lilToon 附带着色器」**，看到 Console 提示 `编译错误=0, 缺属性=0` 即可。
 
@@ -55,10 +61,10 @@
 
 ## 进阶技术文档（开发者 / 架构细节）
 
-如果你想了解底层密码学设计、骨骼缩放补偿数学、0-CRT 贴图与材质防回退原理、lilToon `.lilcontainer` 钩子机制与安全边界，请阅读 `docs/` 目录：
+如果你想了解底层密码学设计、骨骼缩放补偿数学、0-CRT 贴图与材质防回退原理、lilToon `.lilcontainer` 钩子机制与安全边界，请阅读 `docx/` 目录：
 
-- [系统架构与密码学原理 (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)
-- [lilToon 自动附带与自定义着色器接入 (`docs/LILTOON_AND_SHADERS.md`)](docs/LILTOON_AND_SHADERS.md)
+- [系统架构与密码学原理 (`docx/ARCHITECTURE.md`)](docx/ARCHITECTURE.md)
+- [lilToon 自动附带与自定义着色器接入 (`docx/LILTOON_AND_SHADERS.md`)](docx/LILTOON_AND_SHADERS.md)
 
 ---
 

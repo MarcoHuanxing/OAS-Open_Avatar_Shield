@@ -483,17 +483,21 @@ def test_terminology_and_modern_ui() -> None:
         assert b"\r\n" in raw_bytes, f"{bat_rel} must use CRLF line endings"
         assert b"\n" not in raw_bytes.replace(b"\r\n", b""), f"{bat_rel} contains bare LF bytes"
 
-    # Verify EXE packaging kit, GitHub Actions workflow, avtr_ empty-shell pre-upload & docs/
+    # Verify EXE packaging kit, GitHub Actions workflows, avtr_ empty-shell pre-upload & docx/
     py_compile.compile(str(REPO_ROOT / "Companion/build_exe.py"), doraise=True)
     wf_txt = (REPO_ROOT / ".github/workflows/build-companion-exe.yml").read_text(encoding="utf-8")
     assert "windows-latest" in wf_txt and "OpenAvatarShield_OSC.exe" in wf_txt
+    vpm_wf = (REPO_ROOT / ".github/workflows/vpm-listing.yml").read_text(encoding="utf-8")
+    assert "index.json" in vpm_wf and "vcc://vpm/addRepo" in vpm_wf
 
     xc_txt = (REPO_ROOT / "Editor/XteaCipher.cs").read_text(encoding="utf-8")
     assert "DeriveBlueprintSaltedLimbs" in xc_txt and "MixBlueprintIntoPublicSalts24" in xc_txt and "IsOfficialBlueprintId" in xc_txt
     assert (REPO_ROOT / "Editor/EmptyShellPreUploadPass.cs").is_file()
     assert (REPO_ROOT / "Editor/BlueprintPreRegisterHelper.cs").is_file()
-    assert (REPO_ROOT / "docs/ARCHITECTURE.md").is_file()
-    assert (REPO_ROOT / "docs/LILTOON_AND_SHADERS.md").is_file()
+    assert (REPO_ROOT / "docx/ARCHITECTURE.md").is_file()
+    assert (REPO_ROOT / "docx/LILTOON_AND_SHADERS.md").is_file()
+    pkg_doc = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))
+    assert pkg_doc["author"]["name"] == "MarcoHuanxing"
 
     # Verify GET / serves modern SPA dashboard HTML
     with tempfile.TemporaryDirectory() as td:

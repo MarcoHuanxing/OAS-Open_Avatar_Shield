@@ -162,13 +162,13 @@ def test_vault_sync_mode_compat() -> None:
     with tempfile.TemporaryDirectory() as td:
         vp = Path(td) / "vault.oas.json"
         osc.save_vault_entry(vp, "pass123", bp_64, limbs, "OAS_K_", iterations=1000, sync_mode="sync64")
-        osc.save_vault_entry(vp, "pass123", bp_20, limbs, "OAS_A_", iterations=1000, sync_mode="async20")
+        osc.save_vault_entry(vp, "pass123", bp_20, limbs, "OAS_A_", iterations=1000, sync_mode="async20", avtr_salted=True)
         loaded = osc.load_decrypted_vault(vp, "pass123")
-        assert loaded[bp_64]["sync_mode"] == "sync64"
-        assert loaded[bp_20]["sync_mode"] == "async20"
+        assert loaded[bp_64]["sync_mode"] == "sync64" and loaded[bp_64]["avtr_salted"] is False
+        assert loaded[bp_20]["sync_mode"] == "async20" and loaded[bp_20]["avtr_salted"] is True
         assert loaded[bp_20]["limbs"] == limbs
 
-    print("[PASS] Test 1 (Vault sync_mode round-trip & backwards compatibility): sync64 + async20 OK")
+    print("[PASS] Test 1 (Vault sync_mode + avtr_salted round-trip & backwards compatibility): sync64 + async20 OK")
 
 
 # ---------------------------------------------------------------------------
@@ -176,10 +176,12 @@ def test_vault_sync_mode_compat() -> None:
 # ---------------------------------------------------------------------------
 def test_async20_udp_and_aap_latch() -> None:
     bp = "avtr_async20_e2e_test"
-    secret_limbs = [127, 0, 42, 85, 19, 100, 63, 1]
+    raw_limbs = [127, 0, 42, 85, 19, 100, 63, 1]
+    secret_limbs = osc.derive_blueprint_salted_limbs(raw_limbs, bp)
+    assert secret_limbs != raw_limbs
     prefix = "OAS_K_"
 
-    keys = {bp: {"blueprint_id": bp, "limbs": secret_limbs, "param_prefix": prefix, "sync_mode": "async20"}}
+    keys = {bp: {"blueprint_id": bp, "limbs": raw_limbs, "param_prefix": prefix, "sync_mode": "async20", "avtr_salted": True}}
 
     vrc_rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     vrc_rx.bind(("127.0.0.1", 0))
@@ -320,7 +322,8 @@ def test_static_async20_csharp() -> None:
     assert "SyncProtocolLabels" in ed and "20 bits" in ed
 
     vc = (REPO_ROOT / "Editor/VaultCrypto.cs").read_text(encoding="utf-8")
-    assert "sync_mode" in vc and "OAS_VAULT_V1|" in vc
+    assert "sync_mode" in vc and "avtr_salted" in vc and "OAS_VAULT_V1|" in vc
+    assert (REPO_ROOT / "docx/ASYNC_20BIT_PROTOCOL.md").is_file()
 
     print(f"[PASS] Test 3 (Static 20-bit Async C# & {len(code_files)} balanced files): verified")
 

@@ -1,20 +1,70 @@
 using nadena.dev.ndmf;
-using OpenAvatarShield.Runtime;
 using UnityEditor;
 using UnityEngine;
 
 namespace OpenAvatarShield.Editor
 {
     /// <summary>
-    /// Clones materials on protected renderers and binds mode-specific shader properties
-    /// (locked at 0 by default) without mutating original project materials.
+    /// Clones materials on protected renderers purely in memory (zero AssetDatabase writes) and binds
+    /// 56-bit OSC XTEA shader properties (locked at 0 in upload builds) without mutating project assets.
     /// </summary>
     internal sealed class MaterialPatchPass : Pass<MaterialPatchPass>
     {
-        private const string FallbackOfflineShaderName = "OpenAvatarShield/Toon";
         private const string FallbackOscShaderName = "OpenAvatarShield/Toon (OSC XTEA)";
 
         public override string DisplayName => "OpenAvatarShield: Bind Shader Parameters & Lock Materials";
+
+        /// <summary>
+        /// Copies every property that exists in BOTH shaders (matching name and type) from src to dst
+        /// without replacing dst's property sheet (unlike Material.CopyPropertiesFromMaterial, which
+        /// overwrites the saved-property table and drops companion-only _Oas* properties).
+        /// </summary>
+        public static void CopyCommonProperties(Material dst, Material src)
+        {
+            Shader ss = src.shader;
+            int n = ss.GetPropertyCount();
+            for (int i = 0; i < n; i++)
+            {
+                string name = ss.GetPropertyName(i);
+                if (!dst.HasProperty(name))
+                {
+                    continue;
+                }
+                int di = dst.shader.FindPropertyIndex(name);
+                if (di < 0 || dst.shader.GetPropertyType(di) != ss.GetPropertyType(i))
+                {
+                    continue;
+                }
+                switch (ss.GetPropertyType(i))
+                {
+                    case UnityEngine.Rendering.ShaderPropertyType.Color:
+                        dst.SetColor(name, src.GetColor(name));
+                        break;
+                    case UnityEngine.Rendering.ShaderPropertyType.Vector:
+                        dst.SetVector(name, src.GetVector(name));
+                        break;
+                    case UnityEngine.Rendering.ShaderPropertyType.Float:
+                    case UnityEngine.Rendering.ShaderPropertyType.Range:
+                        dst.SetFloat(name, src.GetFloat(name));
+                        break;
+#if UNITY_2021_1_OR_NEWER
+                    case UnityEngine.Rendering.ShaderPropertyType.Int:
+                        dst.SetInteger(name, src.GetInteger(name));
+                        break;
+#endif
+                    case UnityEngine.Rendering.ShaderPropertyType.Texture:
+                        dst.SetTexture(name, src.GetTexture(name));
+                        dst.SetTextureOffset(name, src.GetTextureOffset(name));
+                        dst.SetTextureScale(name, src.GetTextureScale(name));
+                        break;
+                }
+            }
+            dst.shaderKeywords = src.shaderKeywords;
+            dst.renderQueue = src.renderQueue;
+            dst.enableInstancing = src.enableInstancing;
+            dst.doubleSidedGI = src.doubleSidedGI;
+            dst.globalIlluminationFlags = src.globalIlluminationFlags;
+        }
 
         protected override void Execute(BuildContext context)
         {
@@ -23,20 +73,12 @@ namespace OpenAvatarShield.Editor
             {
                 return;
             }
-            if (state.Mode == ShieldMode.OfflineLut && state.LutTexture == null)
-            {
-                return;
-            }
-
-            string fallbackName = state.Mode == ShieldMode.OscDualSymmetric
-                ? FallbackOscShaderName
-                : FallbackOfflineShaderName;
 
             Shader fallbackShader = state.Options.autoSwapUnsupportedShaders
-                ? Shader.Find(fallbackName)
+                ? Shader.Find(FallbackOscShaderName)
                 : null;
 
-            string requiredProp = MeshScramblePass.GetRequiredPropertyName(state.Mode);
+            string requiredProp = MeshScramblePass.OscSaltLoPropertyName;
             bool loggedStaleLilToonError = false;
             bool loggedFirstPatchedSample = false;
 
@@ -73,30 +115,20 @@ namespace OpenAvatarShield.Editor
                     if (!state.ClonedMaterials.TryGetValue(src, out Material clone))
                     {
                         Shader targetShader = src.shader;
-                        Material template = null;
                         if (!src.HasProperty(requiredProp))
                         {
                             if (state.Options.autoAdaptLilToon && LilToonAdapter.IsStockLilToonShader(src.shader))
                             {
-                                if (!loggedStaleLilToonError && !LilToonAdapter.HasGeneratedCompanionShader(state.Mode))
+                                if (!loggedStaleLilToonError && !LilToonAdapter.HasGeneratedCompanionShader())
                                 {
                                     loggedStaleLilToonError = true;
-                                    string health = LilToonAdapter.GetCompanionHealthSummary(state.Mode);
+                                    string health = LilToonAdapter.GetCompanionHealthSummary();
                                     Debug.LogError(
-                                        $"[OpenAvatarShield] lilToon V5 附带着色器未就绪（{health}）。" +
+                                        $"[OpenAvatarShield] lilToon 附带着色器未就绪（{health}）。" +
                                         "请先退出运行模式，在 AvatarShieldConfig 上点击「生成 / 刷新 lilToon 附带着色器」，确认 Console 打印「编译错误=0, 缺属性=0」后再进入 Play Mode！");
                                 }
 
-                                // Preferred: pre-generated OAS material asset (auto-created on demand if missing).
-                                template = OasMaterialLibrary.GetOrCreate(src, state.Mode, false, out string genErr);
-                                if (template == null && !string.IsNullOrEmpty(genErr))
-                                {
-                                    Debug.LogError($"[OpenAvatarShield] 材质 '{src.name}' 的加密材质不可用：{genErr}");
-                                }
-
-                                Shader lilCompanion = template != null
-                                    ? template.shader
-                                    : LilToonAdapter.TryResolveCompanionShader(src.shader, state.Mode, allowGenerate: false);
+                                Shader lilCompanion = LilToonAdapter.TryResolveCompanionShader(src.shader, allowGenerate: false);
                                 if (lilCompanion != null)
                                 {
                                     targetShader = lilCompanion;
@@ -104,7 +136,7 @@ namespace OpenAvatarShield.Editor
                                 else
                                 {
                                     Debug.LogError(
-                                        $"[OpenAvatarShield] 未找到 '{src.shader.name}' 对应的 lilToon V5 附带着色器。" +
+                                        $"[OpenAvatarShield] 未找到 '{src.shader.name}' 对应的 lilToon 附带着色器。" +
                                         "请先在 Edit Mode 下点击 Inspector 里的「生成 / 刷新 lilToon 附带着色器」（或菜单 Tools > OpenAvatarShield）。");
                                 }
                             }
@@ -114,19 +146,12 @@ namespace OpenAvatarShield.Editor
                             }
                         }
 
-                        // Construct a standalone non-variant Material directly from targetShader and copy all
-                        // resolved (inherited + overridden) properties from src — never mutates shader on a Variant!
-                        clone = template != null ? new Material(template) : new Material(targetShader);
-                        if (template != null && !EditorUtility.IsPersistent(template))
-                        {
-                            UnityEngine.Object.DestroyImmediate(template);
-                            template = null;
-                        }
+                        // Construct a standalone non-variant Material directly from targetShader in memory.
+                        clone = new Material(targetShader);
                         bool hasPropBeforeCopy = clone.HasProperty(requiredProp);
                         if (targetShader != src.shader)
                         {
-                            // NOT CopyPropertiesFromMaterial: it overwrites the property sheet and drops _Oas* props.
-                            OasMaterialLibrary.CopyCommonProperties(clone, src);
+                            CopyCommonProperties(clone, src);
                         }
                         else
                         {
@@ -150,43 +175,27 @@ namespace OpenAvatarShield.Editor
                                 $"（beforeCopy={hasPropBeforeCopy}, cloneShader='{clone.shader?.name}', {diag}）");
                         }
 
-                        // Raw Unity Play Mode does not execute VRCAvatarDescriptor FX unless Gesture Manager runs.
-                        // When allowPlayModeLocalUnlock is checked during Play Mode (NEVER during VRCSDK Edit-Mode upload),
-                        // bind the ephemeral Play Mode key directly so preview decrypts immediately!
+                        // Raw Unity Play Mode does not run VRCAvatarDescriptor FX unless Gesture Manager runs.
+                        // When allowPlayModeLocalUnlock is checked in Play Mode (NEVER during upload builds),
+                        // bind the ephemeral Play Mode key directly so preview decrypts immediately.
                         bool playModeDirectUnlock = state.IsPlayMode && state.Options.allowPlayModeLocalUnlock;
 
-                        if (state.Mode == ShieldMode.OscDualSymmetric)
+                        if (clone.HasProperty(MeshScramblePass.OscSaltLoPropertyName))
                         {
-                            if (clone.HasProperty(MeshScramblePass.OscSaltLoPropertyName))
+                            clone.SetFloat(MeshScramblePass.OscSaltLoPropertyName, state.OscSaltLo);
+                        }
+                        if (clone.HasProperty(MeshScramblePass.OscSaltHiPropertyName))
+                        {
+                            clone.SetFloat(MeshScramblePass.OscSaltHiPropertyName, state.OscSaltHi);
+                        }
+                        for (int b = 0; b < 8; b++)
+                        {
+                            string keyProp = MeshScramblePass.KeyPropertyName + b;
+                            if (clone.HasProperty(keyProp))
                             {
-                                clone.SetFloat(MeshScramblePass.OscSaltLoPropertyName, state.OscSaltLo);
-                            }
-                            if (clone.HasProperty(MeshScramblePass.OscSaltHiPropertyName))
-                            {
-                                clone.SetFloat(MeshScramblePass.OscSaltHiPropertyName, state.OscSaltHi);
-                            }
-                            for (int b = 0; b < 8; b++)
-                            {
-                                string keyProp = MeshScramblePass.KeyPropertyName + b;
-                                if (clone.HasProperty(keyProp))
-                                {
-                                    // ALWAYS 0 in upload builds; ephemeral Play Mode key only when Play Mode preview is enabled!
-                                    clone.SetFloat(keyProp, playModeDirectUnlock ? (float)state.OscKeyLimbs[b] : 0f);
-                                }
+                                clone.SetFloat(keyProp, playModeDirectUnlock ? (float)state.OscKeyLimbs[b] : 0f);
                             }
                         }
-                        else
-                        {
-                            if (clone.HasProperty(MeshScramblePass.LutPropertyName))
-                            {
-                                clone.SetTexture(MeshScramblePass.LutPropertyName, state.LutTexture);
-                            }
-                            if (clone.HasProperty(MeshScramblePass.KeyPropertyName))
-                            {
-                                clone.SetFloat(MeshScramblePass.KeyPropertyName, playModeDirectUnlock ? (float)state.Secrets.TargetKey : 0f);
-                            }
-                        }
-
                         if (clone.HasProperty(MeshScramblePass.AmpScalePropertyName))
                         {
                             clone.SetFloat(MeshScramblePass.AmpScalePropertyName, 1.0f);
@@ -196,38 +205,22 @@ namespace OpenAvatarShield.Editor
                         {
                             loggedFirstPatchedSample = true;
                             string shPath = clone.shader != null ? AssetDatabase.GetAssetPath(clone.shader) : "null";
-                            if (state.Mode == ShieldMode.OscDualSymmetric)
+                            float[] gotKeys = new float[8];
+                            for (int b = 0; b < 8; b++)
                             {
-                                float[] gotKeys = new float[8];
-                                for (int b = 0; b < 8; b++)
-                                {
-                                    string kp = MeshScramblePass.KeyPropertyName + b;
-                                    gotKeys[b] = clone.HasProperty(kp) ? clone.GetFloat(kp) : -1f;
-                                }
-                                float gotSaltLo = clone.HasProperty(MeshScramblePass.OscSaltLoPropertyName)
-                                    ? clone.GetFloat(MeshScramblePass.OscSaltLoPropertyName) : -1f;
-                                float gotSaltHi = clone.HasProperty(MeshScramblePass.OscSaltHiPropertyName)
-                                    ? clone.GetFloat(MeshScramblePass.OscSaltHiPropertyName) : -1f;
-                                float gotAmp = clone.HasProperty(MeshScramblePass.AmpScalePropertyName)
-                                    ? clone.GetFloat(MeshScramblePass.AmpScalePropertyName) : -1f;
-                                string gotKeyStr = string.Join(",", gotKeys);
-                                string expKeyStr = string.Join(",", state.OscKeyLimbs);
-                                Debug.Log(
-                                    $"[OpenAvatarShield] 首材质诊断 mat='{clone.name}', shader='{clone.shader?.name}' ('{shPath}'), " +
-                                    $"playModeDirectUnlock={playModeDirectUnlock} (IsPlayMode={state.IsPlayMode}, allowPlayModeLocalUnlock={state.Options.allowPlayModeLocalUnlock}), " +
-                                    $"Keys=[{gotKeyStr}] (expected=[{expKeyStr}]), Salt=({gotSaltLo},{gotSaltHi}), AmpScale={gotAmp}");
+                                string kp = MeshScramblePass.KeyPropertyName + b;
+                                gotKeys[b] = clone.HasProperty(kp) ? clone.GetFloat(kp) : -1f;
                             }
-                            else
-                            {
-                                float gotKey = clone.HasProperty(MeshScramblePass.KeyPropertyName)
-                                    ? clone.GetFloat(MeshScramblePass.KeyPropertyName) : -1f;
-                                float gotAmp = clone.HasProperty(MeshScramblePass.AmpScalePropertyName)
-                                    ? clone.GetFloat(MeshScramblePass.AmpScalePropertyName) : -1f;
-                                Debug.Log(
-                                    $"[OpenAvatarShield] 首材质诊断 mat='{clone.name}', shader='{clone.shader?.name}' ('{shPath}'), " +
-                                    $"playModeDirectUnlock={playModeDirectUnlock} (IsPlayMode={state.IsPlayMode}, allowPlayModeLocalUnlock={state.Options.allowPlayModeLocalUnlock}), " +
-                                    $"Key={gotKey} (expected={state.Secrets.TargetKey}), AmpScale={gotAmp}");
-                            }
+                            float gotSaltLo = clone.HasProperty(MeshScramblePass.OscSaltLoPropertyName)
+                                ? clone.GetFloat(MeshScramblePass.OscSaltLoPropertyName) : -1f;
+                            float gotSaltHi = clone.HasProperty(MeshScramblePass.OscSaltHiPropertyName)
+                                ? clone.GetFloat(MeshScramblePass.OscSaltHiPropertyName) : -1f;
+                            float gotAmp = clone.HasProperty(MeshScramblePass.AmpScalePropertyName)
+                                ? clone.GetFloat(MeshScramblePass.AmpScalePropertyName) : -1f;
+                            Debug.Log(
+                                $"[OpenAvatarShield] 首材质诊断 mat='{clone.name}', shader='{clone.shader?.name}' ('{shPath}'), " +
+                                $"playModeDirectUnlock={playModeDirectUnlock} (IsPlayMode={state.IsPlayMode}, allowPlayModeLocalUnlock={state.Options.allowPlayModeLocalUnlock}), " +
+                                $"Keys=[{string.Join(",", gotKeys)}] (expected=[{string.Join(",", state.OscKeyLimbs)}]), Salt=({gotSaltLo},{gotSaltHi}), AmpScale={gotAmp}");
                         }
 
                         context.AssetSaver.SaveAsset(clone);

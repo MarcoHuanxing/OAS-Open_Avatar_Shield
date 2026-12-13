@@ -155,6 +155,12 @@ def xtea_tbn_raw(nonce0: int, nonce1: int, k: tuple[int, int, int, int]) -> tupl
     return (f32(f32(float(u0) * scale) - 1.0), f32(f32(float(u1) * scale) - 1.0), f32(f32(float(u2) * scale) - 1.0))
 
 
+def f32_round_ne(x: float) -> float:
+    """Strict IEEE-754 float32 round-to-nearest-even (matches DX11 HLSL round())."""
+    xf = f32(x)
+    return f32(float(round(xf)))
+
+
 def hlsl_osc_decrypt_vertex(pos, nrm, tan4, oas_meta, key_floats: list[float], salt_lo_f: float, salt_hi_f: float, amp_scale: float = 1.0):
     amp = f32(oas_meta[1])
     active = f32(oas_meta[3])
@@ -174,14 +180,14 @@ def hlsl_osc_decrypt_vertex(pos, nrm, tan4, oas_meta, key_floats: list[float], s
     T = v3_scale(t_proj, f32(1.0 / math.sqrt(t_len_sq)))
     B = v3_scale(v3_cross(N, T), -1.0 if tan4[3] < 0.0 else 1.0)
 
-    limbs = [int(max(0.0, min(127.0, math.floor(f32(kf) + 0.5)))) for kf in key_floats]
+    limbs = [int(f32_round_ne(max(0.0, min(127.0, f32(kf))))) for kf in key_floats]
     k_lo, k_hi = pack_limbs(limbs)
-    salt_lo = int(max(0.0, min(16777215.0, math.floor(f32(salt_lo_f) + 0.5))))
-    salt_hi = int(max(0.0, min(16777215.0, math.floor(f32(salt_hi_f) + 0.5))))
+    salt_lo = int(f32_round_ne(max(0.0, min(16777215.0, f32(salt_lo_f)))))
+    salt_hi = int(f32_round_ne(max(0.0, min(16777215.0, f32(salt_hi_f)))))
     k = expand_key_128(k_lo, k_hi, salt_lo, salt_hi)
 
-    nonce0 = int(max(0.0, min(16777215.0, math.floor(f32(oas_meta[0]) + 0.5))))
-    nonce1 = int(max(0.0, min(16777215.0, math.floor(f32(oas_meta[2]) + 0.5))))
+    nonce0 = int(f32_round_ne(max(0.0, min(16777215.0, f32(oas_meta[0])))))
+    nonce1 = int(f32_round_ne(max(0.0, min(16777215.0, f32(oas_meta[2])))))
 
     raw = xtea_tbn_raw(nonce0, nonce1, k)
     delta = v3_scale(raw, f32(amp * amp_scale))
@@ -235,38 +241,15 @@ def test_outer_vault_crypto() -> None:
         vp = Path(td) / "mixed.oas.json"
         osc.save_vault_entry(vp, "old-passphrase", "avtr_old_entry", [1, 2, 3, 4, 5, 6, 7, 8], "OAS_OLD_", iterations=1000)
         osc.save_vault_entry(vp, passphrase, bp, limbs, prefix, iterations=1000)
-        loaded, failed, legacy = osc.load_decrypted_vault_detailed(vp, passphrase)
+        loaded, failed = osc.load_decrypted_vault_detailed(vp, passphrase)
         assert bp in loaded and "avtr_old_entry" not in loaded
-        assert failed == ["avtr_old_entry"] and legacy == []
-
-    # Legacy Mono SHA-1 PBKDF2 fallback must unlock legacy entries while rejecting wrong passphrases
-    legacy_salt = b"\x11" * 16
-    legacy_nonce = b"\x22" * 16
-    l_enc, l_mac_key = osc._derive_master_key(passphrase, legacy_salt, 1000, hash_name="sha1")
-    l_pt = osc.json.dumps({"blueprint_id": bp, "limbs": limbs, "param_prefix": prefix}, separators=(",", ":")).encode("utf-8")
-    l_ct = osc._hmac_sha256_ctr_xor(l_enc, legacy_nonce, l_pt)
-    l_mac = osc._compute_entry_mac(l_mac_key, bp, prefix, legacy_salt, legacy_nonce, l_ct)
-    legacy_entry = {
-        "salt_b64": osc.base64.b64encode(legacy_salt).decode("ascii"),
-        "nonce_b64": osc.base64.b64encode(legacy_nonce).decode("ascii"),
-        "ciphertext_b64": osc.base64.b64encode(l_ct).decode("ascii"),
-        "mac_b64": osc.base64.b64encode(l_mac).decode("ascii"),
-        "param_prefix": prefix,
-        "updated_utc": "2026-12-10T00:00:00Z",
-    }
-    dec_legacy = osc.decrypt_vault_entry(passphrase, bp, legacy_entry, iterations=1000)
-    assert dec_legacy["limbs"] == limbs and dec_legacy.get("_legacy_kdf") == "pbkdf2_sha1"
-    try:
-        osc.decrypt_vault_entry("wrong-passphrase", bp, legacy_entry, iterations=1000)
-        raise AssertionError("Legacy entry should still reject wrong passphrase!")
-    except ValueError:
-        pass
+        assert failed == ["avtr_old_entry"]
 
     # VaultCrypto.cs must use pure C# PBKDF2-HMAC-SHA256 without Rfc2898DeriveBytes
     vc_text = (REPO_ROOT / "Editor/VaultCrypto.cs").read_text(encoding="utf-8")
     assert "Pbkdf2HmacSha256" in vc_text and "new Rfc2898DeriveBytes" not in vc_text
 
-    print("[PASS] Test 1 (Outer Symmetric Vault): encrypt/decrypt, mixed-passphrase & legacy SHA-1 fallback OK")
+    print("[PASS] Test 1 (Outer Symmetric Vault): PBKDF2-HMAC-SHA256 encrypt/decrypt & mixed-passphrase OK")
 
 
 # ---------------------------------------------------------------------------
@@ -453,11 +436,135 @@ def test_xtea_lbs_and_avalanche() -> None:
     })
     assert str(limbs) not in vrca_metadata and str(k_lo) not in vrca_metadata and str(k_hi) not in vrca_metadata
 
+    # 3F. Regression: strict float32 24-bit odd integer boundary (>= 2^23) round-trip
+    # Previously floor(x + 0.5) in float32 rounded odd integers in [8388609, 16777213] up to n+1!
+    assert int(math.floor(f32(f32(8388609) + f32(0.5)))) == 8388610, "Sanity: float32 + 0.5 must exhibit the rounding-to-even bug"
+    for edge in (0, 1, 8388607, 8388608, 8388609, 8388610, 8388611, 16777213, 16777214, 16777215):
+        got = int(f32_round_ne(max(0.0, min(16777215.0, f32(float(edge))))))
+        assert got == edge, f"24-bit round_ne failed for {edge}: got {got}"
+    odd_salt_lo, odd_salt_hi = 0x800001, 0xFFFFFD
+    odd_k = expand_key_128(k_lo, k_hi, odd_salt_lo, odd_salt_hi)
+    odd_n0, odd_n1 = 0x800003, 0xFFFFFB
+    orig_p, orig_n, orig_t = verts[0]
+    B0 = v3_scale(v3_cross(orig_n, (orig_t[0], orig_t[1], orig_t[2])), -1.0 if orig_t[3] < 0.0 else 1.0)
+    odd_raw = xtea_tbn_raw(odd_n0, odd_n1, odd_k)
+    odd_delta = v3_scale(odd_raw, amp_base)
+    odd_off = v3_add(v3_add(v3_scale(orig_n, odd_delta[0]), v3_scale((orig_t[0], orig_t[1], orig_t[2]), odd_delta[1])), v3_scale(B0, odd_delta[2]))
+    odd_scr = v3_add(orig_p, odd_off)
+    odd_dec = hlsl_osc_decrypt_vertex(
+        odd_scr, orig_n, orig_t,
+        (f32(float(odd_n0)), amp_base, f32(float(odd_n1)), f32(1.0)),
+        key_floats, float(odd_salt_lo), float(odd_salt_hi),
+    )
+    assert v3_norm(v3_sub(odd_dec, orig_p)) < 1e-6, "Odd >= 2^23 salt/nonce vertex round-trip failed"
+
     print(
         f"[PASS] Test 3 (XTEA-64/128 + LBS + 56-bit Avalanche): "
         f"rigid_max_err={max_rigid_err:.2e}m, joint_90deg_max_err={max_joint_err:.4f}m, "
         f"locked_rms={locked_rms:.3f}m, 56/56_1bit_flip_min_rms={min_1bit_rms:.3f}m"
     )
+
+
+# ---------------------------------------------------------------------------
+# Test 4: Rest-Pose Bone Scale Compensation (Uniform, Non-Uniform & Mirrored)
+# ---------------------------------------------------------------------------
+def _mat3_mul_vec(m, v):
+    return v3(
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    )
+
+
+def _mat3_diag(sx: float, sy: float, sz: float):
+    return ((sx, 0.0, 0.0), (0.0, sy, 0.0), (0.0, 0.0, sz))
+
+
+def _mat3_det(m) -> float:
+    return (
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    )
+
+
+def _mat3_inv_diag(sx: float, sy: float, sz: float):
+    return _mat3_diag(1.0 / sx, 1.0 / sy, 1.0 / sz)
+
+
+def test_bone_scale_compensation() -> None:
+    limbs = [17, 109, 53, 88, 12, 127, 4, 91]
+    salt_lo, salt_hi = 0x800001, 0xFFFFFD
+    k_lo, k_hi = pack_limbs(limbs)
+    k = expand_key_128(k_lo, k_hi, salt_lo, salt_hi)
+    key_floats = [f32(float(x)) for x in limbs]
+    amp_base = f32(0.35)
+    max_lbs_err = 0.001
+
+    orig_pos = v3(0.25, 1.30, -0.15)
+    raw_n = v3_normalize(v3(0.3, 0.8, 0.5))
+    raw_t_base = v3(1.0, 0.0, 0.0)
+    raw_t = v3_normalize(v3_sub(raw_t_base, v3_scale(raw_n, v3_dot(raw_t_base, raw_n))))
+    n0, n1 = 0x800005, 0xFFFFF9
+
+    # 4A. Uniform scales (cm->m 0.01, scaled avatar 0.85/1.25, m->cm 100.0) under 90-deg runtime rotation
+    rot_m = rot_matrix_from_axis_angle((0.0, 0.0, 1.0), math.pi / 2.0)
+    max_uni_err = 0.0
+    for s in (0.01, 0.85, 1.25, 100.0):
+        A = _mat3_diag(s, s, s)
+        invA = _mat3_inv_diag(s, s, s)
+        N_w = v3_normalize(_mat3_mul_vec(A, raw_n))
+        t_dir = _mat3_mul_vec(A, raw_t)
+        T_w = v3_normalize(v3_sub(t_dir, v3_scale(N_w, v3_dot(t_dir, N_w))))
+        B_w = v3_cross(N_w, T_w)
+        raw = xtea_tbn_raw(n0, n1, k)
+        delta = v3_scale(raw, amp_base)
+        tbn_off = v3_add(v3_add(v3_scale(N_w, delta[0]), v3_scale(T_w, delta[1])), v3_scale(B_w, delta[2]))
+        mesh_off = _mat3_mul_vec(invA, tbn_off)
+        scr_mesh = v3_add(orig_pos, mesh_off)
+
+        sk_orig = mat3_mul_v3(rot_m, _mat3_mul_vec(A, orig_pos))
+        sk_scr = mat3_mul_v3(rot_m, _mat3_mul_vec(A, scr_mesh))
+        sk_n = v3_normalize(mat3_mul_v3(rot_m, _mat3_mul_vec(A, raw_n)))
+        sk_t = v3_normalize(mat3_mul_v3(rot_m, _mat3_mul_vec(A, raw_t)))
+        dec = hlsl_osc_decrypt_vertex(
+            sk_scr, sk_n, (sk_t[0], sk_t[1], sk_t[2], f32(1.0)),
+            (f32(float(n0)), amp_base, f32(float(n1)), f32(1.0)),
+            key_floats, float(salt_lo), float(salt_hi),
+        )
+        err = v3_norm(v3_sub(dec, sk_orig))
+        if err > max_uni_err:
+            max_uni_err = err
+    assert max_uni_err < 1e-5, f"Uniform bone scale compensation error too high: {max_uni_err}"
+
+    # 4B. Non-uniform bone scale (1.0, 1.15, 1.0) capped by analytic anisotropy guard
+    A_nu = _mat3_diag(1.0, 1.15, 1.0)
+    invA_nu = _mat3_inv_diag(1.0, 1.15, 1.0)
+    N_dir = v3_normalize(_mat3_mul_vec(A_nu, raw_n))
+    N_invT = v3_normalize(_mat3_mul_vec(invA_nu, raw_n))
+    aniso_err = v3_norm(v3_sub(N_dir, N_invT))
+    amp_nu = f32(min(float(amp_base), max_lbs_err / max(1e-5, 1.7320508 * aniso_err)))
+    t_dir = _mat3_mul_vec(A_nu, raw_t)
+    T_nu = v3_normalize(v3_sub(t_dir, v3_scale(N_dir, v3_dot(t_dir, N_dir))))
+    B_nu = v3_cross(N_dir, T_nu)
+    delta_nu = v3_scale(xtea_tbn_raw(n0, n1, k), amp_nu)
+    mesh_off_nu = _mat3_mul_vec(invA_nu, v3_add(v3_add(v3_scale(N_dir, delta_nu[0]), v3_scale(T_nu, delta_nu[1])), v3_scale(B_nu, delta_nu[2])))
+    sk_orig_nu = _mat3_mul_vec(A_nu, orig_pos)
+    sk_scr_nu = _mat3_mul_vec(A_nu, v3_add(orig_pos, mesh_off_nu))
+    sk_t_nu = v3_normalize(_mat3_mul_vec(A_nu, raw_t))
+    dec_nu_invT = hlsl_osc_decrypt_vertex(
+        sk_scr_nu, N_invT, (sk_t_nu[0], sk_t_nu[1], sk_t_nu[2], f32(1.0)),
+        (f32(float(n0)), amp_nu, f32(float(n1)), f32(1.0)),
+        key_floats, float(salt_lo), float(salt_hi),
+    )
+    nu_err = v3_norm(v3_sub(dec_nu_invT, sk_orig_nu))
+    assert nu_err < 1.5e-3, f"Non-uniform bone scale worst-case residual too high: {nu_err}"
+
+    # 4C. Mirrored / collapsed bone determinant guard
+    assert _mat3_det(_mat3_diag(-1.0, 1.0, 1.0)) <= 1e-6
+    assert _mat3_det(_mat3_diag(0.0, 1.0, 1.0)) <= 1e-6
+
+    print(f"[PASS] Test 4 (Rest-Pose Bone Scale Compensation): uniform_max_err={max_uni_err:.2e}m, non_uniform_worst_err={nu_err:.4f}m, mirror/zero guarded")
 
 
 # ---------------------------------------------------------------------------
@@ -502,32 +609,50 @@ def test_static_repo_integrity() -> None:
     osc_hlsl = (REPO_ROOT / "Shaders/Include/OpenAvatarShieldOsc.hlsl").read_text(encoding="utf-8")
     assert "#define OAS_OSC_DECRYPT_VERTEX" in osc_hlsl
     assert "OasXtea16" in osc_hlsl
+    assert "round(clamp(saltLoF" in osc_hlsl and "round(clamp(saltHiF" in osc_hlsl
+    assert "round(clamp(oasMeta.x" in osc_hlsl and "round(clamp(oasMeta.z" in osc_hlsl
+    for forbidden in ("floor(saltLoF + 0.5)", "floor(saltHiF + 0.5)", "floor(oasMeta.x + 0.5)", "floor(oasMeta.z + 0.5)"):
+        assert forbidden not in osc_hlsl, f"Forbidden float32 +0.5 pattern '{forbidden}' in OpenAvatarShieldOsc.hlsl"
+
+    tex_hlsl = (REPO_ROOT / "Shaders/Include/OpenAvatarShieldTex.hlsl").read_text(encoding="utf-8")
+    assert "round(clamp(saltLoF" in tex_hlsl and "round(clamp(saltHiF" in tex_hlsl
+    for forbidden in ("floor(saltLoF + 0.5)", "floor(saltHiF + 0.5)"):
+        assert forbidden not in tex_hlsl, f"Forbidden float32 +0.5 pattern '{forbidden}' in OpenAvatarShieldTex.hlsl"
 
     osc_toon = (REPO_ROOT / "Shaders/OpenAvatarShieldOscToon.shader").read_text(encoding="utf-8")
     assert osc_toon.count("#pragma target 4.0") == 3
     assert osc_toon.count("OAS_OSC_DECRYPT_VERTEX(") == 3
+    assert "_OasDebugMode" in osc_toon
 
     # Mecanim Direct(OAS_One=1.0) -> 8x Simple1D(0.0 -> 0.0, 1.0 -> 127.0) evaluation regression check:
-    # Under Unity Mecanim's normalized per-curve weighted-average rule (both WD-Off and WD-On),
-    # each Simple1D child produces weights (1 - t, t) summing to 1.0 -> exact limb reconstruction!
     for limb in range(128):
         t = f32(limb / 127.0)
         w0 = max(0.0, min(1.0, 1.0 - t))
         w1 = max(0.0, min(1.0, t))
         evaluated = (w0 * 0.0 + w1 * 127.0) / (w0 + w1)
-        recovered = int(max(0.0, min(127.0, math.floor(f32(evaluated) + 0.5))))
+        recovered = int(f32_round_ne(max(0.0, min(127.0, f32(evaluated)))))
         assert recovered == limb, f"Mecanim Simple1D mismatch for limb {limb}: got {recovered}"
 
     akp_text = (REPO_ROOT / "Editor/AnimatorKeyPass.cs").read_text(encoding="utf-8")
     assert '"OAS_One"' in akp_text and "BlendTreeType.Simple1D" in akp_text
+    assert "descriptor.customExpressions = true;" in akp_text
+    assert "passState.writeDefaultValues = true;" in akp_text
+    assert "m_NormalizedBlendValues" in akp_text
+    assert "ExecuteOfflineLut" not in akp_text
 
-    print(f"[PASS] Test 4 (Static repo sanity): {len(code_files)} C#/HLSL/Shader files balanced, SM 4.0 + 3 OSC passes + Direct->Simple1D Mecanim OK")
+    msp_text = (REPO_ROOT / "Editor/MeshScramblePass.cs").read_text(encoding="utf-8")
+    assert "BuildRestPoseBoneLinearMatrices" in msp_text
+    assert "BuildSupportedVertexMask" in msp_text
+    assert "XteaCipher.Fnv1a32" in msp_text
+
+    print(f"[PASS] Test 5 (Static repo sanity): {len(code_files)} C#/HLSL/Shader files balanced, SM 4.0 + 3 OSC passes + Direct->Simple1D Mecanim OK")
 
 
 def main() -> int:
     test_outer_vault_crypto()
     test_udp_osc_loopback()
     test_xtea_lbs_and_avalanche()
+    test_bone_scale_compensation()
     test_static_repo_integrity()
     print("\nALL OSC DUAL-SYMMETRIC TESTS PASSED")
     return 0

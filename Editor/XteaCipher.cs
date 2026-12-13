@@ -1,5 +1,6 @@
 using System;
 using System.Security.Cryptography;
+using System.Text;
 using UnityEngine;
 
 namespace OpenAvatarShield.Editor
@@ -135,6 +136,25 @@ namespace OpenAvatarShield.Editor
                 u0 * scale - 1.0f,
                 u1 * scale - 1.0f,
                 u2 * scale - 1.0f);
+        }
+
+        /// <summary>
+        /// Deterministic 32-bit FNV-1a hash for per-mesh salt derivation.
+        /// </summary>
+        public static uint Fnv1a32(string text)
+        {
+            uint hash = 2166136261u;
+            if (string.IsNullOrEmpty(text))
+            {
+                return hash;
+            }
+            byte[] bytes = Encoding.UTF8.GetBytes(text);
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                hash ^= bytes[i];
+                hash = unchecked(hash * 16777619u);
+            }
+            return hash;
         }
 
         private static uint SelectKey(uint k0, uint k1, uint k2, uint k3, uint idx)

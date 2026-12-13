@@ -6,12 +6,11 @@ using UnityEngine;
 namespace OpenAvatarShield.Editor
 {
     /// <summary>
-    /// Clones meshes on compatible renderers and applies LBS-safe TBN local-space vertex scrambling
-    /// for either OscDualSymmetric (XTEA-64/128, 0 LUT) or OfflineLut (256-entry shuffled LUT) mode.
+    /// Clones meshes on compatible renderers and applies LBS-safe, rest-pose bone-scale-compensated
+    /// TBN local-space vertex scrambling for 56-bit Dual-Symmetric OSC XTEA (0 LUT, 0 CRT).
     /// </summary>
     internal sealed class MeshScramblePass : Pass<MeshScramblePass>
     {
-        public const string LutPropertyName = "_OasPermLUT";
         public const string KeyPropertyName = "_OasKey";
         public const string AmpScalePropertyName = "_OasAmplitudeScale";
         public const string OscSaltLoPropertyName = "_OasSaltLo";
@@ -22,15 +21,7 @@ namespace OpenAvatarShield.Editor
         protected override void Execute(BuildContext context)
         {
             var state = context.GetState<ShieldBuildContext>();
-            if (!state.Enabled || state.Options == null)
-            {
-                return;
-            }
-            if (state.Mode == ShieldMode.OfflineLut && state.Secrets == null)
-            {
-                return;
-            }
-            if (state.Mode == ShieldMode.OscDualSymmetric && state.OscKeyLimbs == null)
+            if (!state.Enabled || state.Options == null || state.OscKeyLimbs == null)
             {
                 return;
             }
@@ -41,6 +32,11 @@ namespace OpenAvatarShield.Editor
 
             var options = state.Options;
             int uvChannel = Mathf.Clamp(options.metadataUvChannel, 2, 7);
+            if (uvChannel != 3)
+            {
+                Debug.LogWarning(
+                    $"[OpenAvatarShield] metadataUvChannel 当前为 {uvChannel}（非默认 3）：内置 Toon 与 lilToon 附带着色器固定读取 UV3/UV4（TEXCOORD3/TEXCOORD4），修改通道可能导致无法解密。");
+            }
 
             // 1. SkinnedMeshRenderers
             var smrs = context.AvatarRootObject.GetComponentsInChildren<SkinnedMeshRenderer>(includeInactive: true);
@@ -51,13 +47,12 @@ namespace OpenAvatarShield.Editor
                     continue;
                 }
 
-                if (!IsRendererSupported(smr, state.Mode, options.autoSwapUnsupportedShaders, options.autoAdaptLilToon))
+                if (!IsRendererSupported(smr, options.autoSwapUnsupportedShaders, options.autoAdaptLilToon))
                 {
                     state.SkippedRendererCount++;
-                    string requiredProp = GetRequiredPropertyName(state.Mode);
                     Debug.LogWarning(
-                        $"[OpenAvatarShield] Skipping SkinnedMeshRenderer '{smr.name}': none of its materials declare '{requiredProp}'. " +
-                        "Include the matching OpenAvatarShield HLSL header, enable 'autoAdaptLilToon', or enable 'autoSwapUnsupportedShaders'.");
+                        $"[OpenAvatarShield] Skipping SkinnedMeshRenderer '{smr.name}': none of its materials declare '{OscSaltLoPropertyName}'. " +
+                        "Include OpenAvatarShieldOsc.hlsl, enable 'autoAdaptLilToon', or enable 'autoSwapUnsupportedShaders'.");
                     continue;
                 }
 
@@ -72,6 +67,7 @@ namespace OpenAvatarShield.Editor
                 Mesh origMesh = smr.sharedMesh;
                 Mesh cloned = ScrambleMesh(
                     origMesh,
+                    renderer: smr,
                     isSkinned: true,
                     meshKey: smr.name + "|" + origMesh.name,
                     state: state,
@@ -85,7 +81,6 @@ namespace OpenAvatarShield.Editor
                 state.ProtectedRenderers.Add(smr);
                 state.ScrambledMeshCount++;
                 state.ScrambledVertexCount += displacedCount;
-                CheckRestPoseBoneScales(smr, cloned);
             }
 
             // 2. Static MeshRenderers (optional)
@@ -105,12 +100,11 @@ namespace OpenAvatarShield.Editor
                         continue;
                     }
 
-                    if (!IsRendererSupported(mr, state.Mode, options.autoSwapUnsupportedShaders, options.autoAdaptLilToon))
+                    if (!IsRendererSupported(mr, options.autoSwapUnsupportedShaders, options.autoAdaptLilToon))
                     {
                         state.SkippedRendererCount++;
-                        string requiredProp = GetRequiredPropertyName(state.Mode);
                         Debug.LogWarning(
-                            $"[OpenAvatarShield] Skipping MeshRenderer '{mr.name}': none of its materials declare '{requiredProp}'.");
+                            $"[OpenAvatarShield] Skipping MeshRenderer '{mr.name}': none of its materials declare '{OscSaltLoPropertyName}'.");
                         continue;
                     }
 
@@ -125,6 +119,7 @@ namespace OpenAvatarShield.Editor
                     Mesh origMesh = mf.sharedMesh;
                     Mesh cloned = ScrambleMesh(
                         origMesh,
+                        renderer: mr,
                         isSkinned: false,
                         meshKey: mr.name + "|" + origMesh.name,
                         state: state,
@@ -141,14 +136,32 @@ namespace OpenAvatarShield.Editor
             }
         }
 
-        internal static string GetRequiredPropertyName(ShieldMode mode)
+        private static bool IsMaterialSupported(
+            Material mat,
+            bool autoSwapUnsupported,
+            bool autoAdaptLilToon)
         {
-            return mode == ShieldMode.OscDualSymmetric ? OscSaltLoPropertyName : LutPropertyName;
+            if (mat == null)
+            {
+                return false;
+            }
+            if (autoSwapUnsupported)
+            {
+                return true;
+            }
+            if (mat.HasProperty(OscSaltLoPropertyName))
+            {
+                return true;
+            }
+            if (autoAdaptLilToon && LilToonAdapter.IsStockLilToonShader(mat.shader))
+            {
+                return true;
+            }
+            return false;
         }
 
         internal static bool IsRendererSupported(
             Renderer renderer,
-            ShieldMode mode,
             bool autoSwapUnsupported,
             bool autoAdaptLilToon = true)
         {
@@ -163,18 +176,9 @@ namespace OpenAvatarShield.Editor
                 return false;
             }
 
-            string requiredProp = GetRequiredPropertyName(mode);
             for (int i = 0; i < mats.Length; i++)
             {
-                if (mats[i] == null)
-                {
-                    continue;
-                }
-                if (mats[i].HasProperty(requiredProp))
-                {
-                    return true;
-                }
-                if (autoAdaptLilToon && LilToonAdapter.IsStockLilToonShader(mats[i].shader))
+                if (IsMaterialSupported(mats[i], autoSwapUnsupported, autoAdaptLilToon))
                 {
                     return true;
                 }
@@ -182,8 +186,196 @@ namespace OpenAvatarShield.Editor
             return false;
         }
 
+        private static bool[] BuildSupportedVertexMask(
+            Renderer renderer,
+            Mesh mesh,
+            bool autoSwapUnsupported,
+            bool autoAdaptLilToon)
+        {
+            if (autoSwapUnsupported || renderer == null || mesh == null)
+            {
+                return null;
+            }
+
+            var mats = renderer.sharedMaterials;
+            if (mats == null || mats.Length == 0)
+            {
+                return null;
+            }
+
+            int subMeshCount = mesh.subMeshCount;
+            if (subMeshCount <= 0)
+            {
+                return null;
+            }
+
+            var subSupported = new bool[subMeshCount];
+            var unsupportedDetails = new List<string>();
+            for (int s = 0; s < subMeshCount; s++)
+            {
+                Material m = s < mats.Length ? mats[s] : mats[mats.Length - 1];
+                bool ok = IsMaterialSupported(m, autoSwapUnsupported, autoAdaptLilToon);
+                subSupported[s] = ok;
+                if (!ok)
+                {
+                    string matName = m != null ? m.name : "null";
+                    string shName = (m != null && m.shader != null) ? m.shader.name : "null";
+                    unsupportedDetails.Add($"slot#{s}:{matName}({shName})");
+                }
+            }
+
+            if (unsupportedDetails.Count == 0)
+            {
+                return null;
+            }
+
+            Debug.LogWarning(
+                $"[OpenAvatarShield] 渲染器 '{renderer.name}' 含有未适配材质槽 [{string.Join(", ", unsupportedDetails)}]，" +
+                "对应子网格顶点将保持原位以免无法解密。如需保护这些槽位，请勾选「不兼容材质自动换内置 Toon」或更换为受支持的着色器。");
+
+            int vertCount = mesh.vertexCount;
+            var inSupported = new bool[vertCount];
+            var inUnsupported = new bool[vertCount];
+            for (int s = 0; s < subMeshCount; s++)
+            {
+                int[] tris = mesh.GetTriangles(s);
+                if (tris == null)
+                {
+                    continue;
+                }
+                bool[] target = subSupported[s] ? inSupported : inUnsupported;
+                for (int t = 0; t < tris.Length; t++)
+                {
+                    int v = tris[t];
+                    if (v >= 0 && v < vertCount)
+                    {
+                        target[v] = true;
+                    }
+                }
+            }
+
+            var allowed = new bool[vertCount];
+            for (int v = 0; v < vertCount; v++)
+            {
+                allowed[v] = inSupported[v] && !inUnsupported[v];
+            }
+            return allowed;
+        }
+
+        private static Matrix4x4[] BuildRestPoseBoneLinearMatrices(
+            SkinnedMeshRenderer smr,
+            Mesh mesh,
+            out int scaledBoneCount,
+            out float maxScaleDev,
+            out string worstBone,
+            out Vector3 worstScale)
+        {
+            scaledBoneCount = 0;
+            maxScaleDev = 0f;
+            worstBone = null;
+            worstScale = Vector3.one;
+
+            if (smr == null || mesh == null)
+            {
+                return null;
+            }
+            Transform[] bones = smr.bones;
+            Matrix4x4[] bindposes = mesh.bindposes;
+            if (bones == null || bindposes == null)
+            {
+                return null;
+            }
+            int count = Mathf.Min(bones.Length, bindposes.Length);
+            if (count <= 0)
+            {
+                return null;
+            }
+
+            var boneLin = new Matrix4x4[count];
+            for (int b = 0; b < count; b++)
+            {
+                Transform bone = bones[b];
+                if (bone == null)
+                {
+                    boneLin[b] = Matrix4x4.identity;
+                    continue;
+                }
+
+                Matrix4x4 m = bone.localToWorldMatrix * bindposes[b];
+                m.m03 = 0f; m.m13 = 0f; m.m23 = 0f;
+                m.m30 = 0f; m.m31 = 0f; m.m32 = 0f; m.m33 = 1f;
+                boneLin[b] = m;
+
+                float sx = m.GetColumn(0).magnitude;
+                float sy = m.GetColumn(1).magnitude;
+                float sz = m.GetColumn(2).magnitude;
+                float dev = Mathf.Max(Mathf.Abs(sx - 1f), Mathf.Max(Mathf.Abs(sy - 1f), Mathf.Abs(sz - 1f)));
+                if (dev > 0.02f)
+                {
+                    scaledBoneCount++;
+                }
+                if (dev > maxScaleDev)
+                {
+                    maxScaleDev = dev;
+                    worstBone = bone.name;
+                    worstScale = new Vector3(sx, sy, sz);
+                }
+            }
+
+            return boneLin;
+        }
+
+        private static bool TryComputeVertexSkinMatrix(BoneWeight bw, Matrix4x4[] boneLin, out Matrix4x4 skinMat)
+        {
+            skinMat = Matrix4x4.zero;
+            int len = boneLin.Length;
+            float wSum = 0f;
+
+            if (bw.weight0 > 0f && bw.boneIndex0 >= 0 && bw.boneIndex0 < len)
+            {
+                AccumulateMatrix(ref skinMat, boneLin[bw.boneIndex0], bw.weight0);
+                wSum += bw.weight0;
+            }
+            if (bw.weight1 > 0f && bw.boneIndex1 >= 0 && bw.boneIndex1 < len)
+            {
+                AccumulateMatrix(ref skinMat, boneLin[bw.boneIndex1], bw.weight1);
+                wSum += bw.weight1;
+            }
+            if (bw.weight2 > 0f && bw.boneIndex2 >= 0 && bw.boneIndex2 < len)
+            {
+                AccumulateMatrix(ref skinMat, boneLin[bw.boneIndex2], bw.weight2);
+                wSum += bw.weight2;
+            }
+            if (bw.weight3 > 0f && bw.boneIndex3 >= 0 && bw.boneIndex3 < len)
+            {
+                AccumulateMatrix(ref skinMat, boneLin[bw.boneIndex3], bw.weight3);
+                wSum += bw.weight3;
+            }
+
+            if (wSum <= 1e-6f)
+            {
+                skinMat = Matrix4x4.identity;
+                return false;
+            }
+
+            float invW = 1f / wSum;
+            skinMat.m00 *= invW; skinMat.m01 *= invW; skinMat.m02 *= invW; skinMat.m03 = 0f;
+            skinMat.m10 *= invW; skinMat.m11 *= invW; skinMat.m12 *= invW; skinMat.m13 = 0f;
+            skinMat.m20 *= invW; skinMat.m21 *= invW; skinMat.m22 *= invW; skinMat.m23 = 0f;
+            skinMat.m30 = 0f;    skinMat.m31 = 0f;    skinMat.m32 = 0f;    skinMat.m33 = 1f;
+            return true;
+        }
+
+        private static void AccumulateMatrix(ref Matrix4x4 dst, Matrix4x4 src, float w)
+        {
+            dst.m00 += src.m00 * w; dst.m01 += src.m01 * w; dst.m02 += src.m02 * w;
+            dst.m10 += src.m10 * w; dst.m11 += src.m11 * w; dst.m12 += src.m12 * w;
+            dst.m20 += src.m20 * w; dst.m21 += src.m21 * w; dst.m22 += src.m22 * w;
+        }
+
         private static Mesh ScrambleMesh(
             Mesh srcMesh,
+            Renderer renderer,
             bool isSkinned,
             string meshKey,
             ShieldBuildContext state,
@@ -233,45 +425,55 @@ namespace OpenAvatarShield.Editor
             bool hasWeights = boneWeights != null && boneWeights.Length == vertCount;
             bool[] hasBsNormalOrTangentDelta = DetectBlendShapeNormalDeltas(mesh, vertCount);
 
-            uint meshSalt = KeyDerivation.Fnv1a32(meshKey);
+            int scaledBoneCount = 0;
+            float maxScaleDev = 0f;
+            string worstBone = null;
+            Vector3 worstScale = Vector3.one;
+            Matrix4x4[] boneLin = isSkinned && hasWeights
+                ? BuildRestPoseBoneLinearMatrices(
+                    renderer as SkinnedMeshRenderer,
+                    mesh,
+                    out scaledBoneCount,
+                    out maxScaleDev,
+                    out worstBone,
+                    out worstScale)
+                : null;
+
+            uint meshSalt = XteaCipher.Fnv1a32(meshKey);
             var options = state.Options;
+            bool[] allowedVerts = BuildSupportedVertexMask(
+                renderer,
+                mesh,
+                options.autoSwapUnsupportedShaders,
+                options.autoAdaptLilToon);
+
             var uvMeta = new List<Vector4>(vertCount);
             var uvSplitSecond = new List<Vector2>(vertCount);
             displacedCount = 0;
+            int skippedDegenerateCount = 0;
+            float maxMeshDisplacement = 0f;
 
             for (int i = 0; i < vertCount; i++)
             {
+                if (allowedVerts != null && !allowedVerts[i])
+                {
+                    uvMeta.Add(new Vector4(0f, 0f, 0f, 1f));
+                    uvSplitSecond.Add(new Vector2(0f, 1f));
+                    continue;
+                }
+
                 Vector3 rawN = normals[i];
                 float nLenSq = rawN.sqrMagnitude;
-                if (nLenSq < 1e-10f || hasBsNormalOrTangentDelta[i])
+                if (nLenSq < 1e-10f || hasBsNormalOrTangentDelta[i] || !hasTangents)
                 {
                     uvMeta.Add(new Vector4(0f, 0f, 0f, 1f));
                     uvSplitSecond.Add(new Vector2(0f, 1f));
                     continue;
                 }
 
-                if (!hasTangents)
-                {
-                    uvMeta.Add(new Vector4(0f, 0f, 0f, 1f));
-                    uvSplitSecond.Add(new Vector2(0f, 1f));
-                    continue;
-                }
-
-                Vector3 N = rawN / Mathf.Sqrt(nLenSq);
                 Vector4 rawT = tangents[i];
                 Vector3 tRawXyz = new Vector3(rawT.x, rawT.y, rawT.z);
-                Vector3 tProj = tRawXyz - N * Vector3.Dot(tRawXyz, N);
-                float tLenSq = tProj.sqrMagnitude;
-                if (tLenSq < 1e-10f)
-                {
-                    uvMeta.Add(new Vector4(0f, 0f, 0f, 1f));
-                    uvSplitSecond.Add(new Vector2(0f, 1f));
-                    continue;
-                }
-
-                Vector3 T = tProj / Mathf.Sqrt(tLenSq);
                 float handedness = rawT.w < 0f ? -1f : 1f;
-                Vector3 B = Vector3.Cross(N, T) * handedness;
 
                 float amp = ComputeVertexAmplitude(isSkinned, hasWeights, boneWeights, i, options);
                 if (amp <= 1e-6f)
@@ -281,44 +483,116 @@ namespace OpenAvatarShield.Editor
                     continue;
                 }
 
-                Vector3 delta;
-                if (state.Mode == ShieldMode.OscDualSymmetric)
+                Vector3 N;
+                Vector3 T;
+                Vector3 B;
+                bool useSkinInv = false;
+                Matrix4x4 invA = Matrix4x4.identity;
+
+                if (boneLin != null && TryComputeVertexSkinMatrix(boneWeights[i], boneLin, out Matrix4x4 skinA))
                 {
-                    var (nonce0, nonce1) = XteaCipher.ComputeVertexNonces(i, meshSalt);
-                    Vector3 raw = XteaCipher.ComputeTbnDisplacement(
-                        nonce0, nonce1, state.XteaK0, state.XteaK1, state.XteaK2, state.XteaK3);
-                    delta = raw * amp;
-                    uvMeta.Add(new Vector4(nonce0, amp, nonce1, 1.0f));
-                    uvSplitSecond.Add(new Vector2(nonce1, 1.0f));
+                    float det = skinA.determinant;
+                    if (det <= 1e-6f)
+                    {
+                        // Zero-scale collapsed or negative-scale mirrored bone: leave untouched to avoid NaN/handedness flip.
+                        skippedDegenerateCount++;
+                        uvMeta.Add(new Vector4(0f, 0f, 0f, 1f));
+                        uvSplitSecond.Add(new Vector2(0f, 1f));
+                        continue;
+                    }
+
+                    invA = skinA.inverse;
+                    Matrix4x4 invTransA = invA.transpose;
+
+                    Vector3 nDirect = skinA.MultiplyVector(rawN);
+                    Vector3 nInvT = invTransA.MultiplyVector(rawN);
+                    if (nDirect.sqrMagnitude < 1e-10f || nInvT.sqrMagnitude < 1e-10f)
+                    {
+                        skippedDegenerateCount++;
+                        uvMeta.Add(new Vector4(0f, 0f, 0f, 1f));
+                        uvSplitSecond.Add(new Vector2(0f, 1f));
+                        continue;
+                    }
+
+                    N = nDirect.normalized;
+                    Vector3 nItNorm = nInvT.normalized;
+                    float normAnisoErr = (N - nItNorm).magnitude;
+                    if (normAnisoErr > 1e-4f)
+                    {
+                        float anisoCap = options.maxJointLbsError / Mathf.Max(1e-5f, 1.7320508f * normAnisoErr);
+                        amp = Mathf.Min(amp, anisoCap);
+                        if (amp <= 1e-6f)
+                        {
+                            uvMeta.Add(new Vector4(0f, 0f, 0f, 1f));
+                            uvSplitSecond.Add(new Vector2(0f, 1f));
+                            continue;
+                        }
+                    }
+
+                    Vector3 tDirect = skinA.MultiplyVector(tRawXyz);
+                    Vector3 tProj = tDirect - N * Vector3.Dot(tDirect, N);
+                    float tLenSq = tProj.sqrMagnitude;
+                    if (tLenSq < 1e-10f)
+                    {
+                        uvMeta.Add(new Vector4(0f, 0f, 0f, 1f));
+                        uvSplitSecond.Add(new Vector2(0f, 1f));
+                        continue;
+                    }
+
+                    T = tProj / Mathf.Sqrt(tLenSq);
+                    B = Vector3.Cross(N, T) * handedness;
+                    useSkinInv = true;
                 }
                 else
                 {
-                    var secrets = state.Secrets;
-                    var (s1, s2) = KeyDerivation.ComputeVertexSlots(i, meshSalt, secrets.Perm);
-                    int idx1 = s1 + secrets.TargetKey;
-                    if (idx1 >= 256) idx1 -= 256;
-                    int idx2 = s2 + (255 - secrets.TargetKey);
-                    if (idx2 >= 256) idx2 -= 256;
-
-                    Vector3 d1 = secrets.LutOffsets[idx1];
-                    Vector3 d2 = secrets.LutOffsets[idx2];
-                    delta = ((d1 + d2) * 0.5f) * amp;
-                    uvMeta.Add(new Vector4(s1, amp, s2, 1.0f));
-                    uvSplitSecond.Add(new Vector2(s2, 1.0f));
+                    N = rawN / Mathf.Sqrt(nLenSq);
+                    Vector3 tProj = tRawXyz - N * Vector3.Dot(tRawXyz, N);
+                    float tLenSq = tProj.sqrMagnitude;
+                    if (tLenSq < 1e-10f)
+                    {
+                        uvMeta.Add(new Vector4(0f, 0f, 0f, 1f));
+                        uvSplitSecond.Add(new Vector2(0f, 1f));
+                        continue;
+                    }
+                    T = tProj / Mathf.Sqrt(tLenSq);
+                    B = Vector3.Cross(N, T) * handedness;
                 }
 
-                vertices[i] += N * delta.x + T * delta.y + B * delta.z;
+                var (nonce0, nonce1) = XteaCipher.ComputeVertexNonces(i, meshSalt);
+                Vector3 raw = XteaCipher.ComputeTbnDisplacement(
+                    nonce0, nonce1, state.XteaK0, state.XteaK1, state.XteaK2, state.XteaK3);
+                Vector3 delta = raw * amp;
+                Vector3 tbnOffset = N * delta.x + T * delta.y + B * delta.z;
+                Vector3 meshOffset = useSkinInv ? invA.MultiplyVector(tbnOffset) : tbnOffset;
+
+                vertices[i] += meshOffset;
+                float offMag = meshOffset.magnitude;
+                if (offMag > maxMeshDisplacement)
+                {
+                    maxMeshDisplacement = offMag;
+                }
+
+                uvMeta.Add(new Vector4(nonce0, amp, nonce1, 1.0f));
+                uvSplitSecond.Add(new Vector2(nonce1, 1.0f));
                 displacedCount++;
+            }
+
+            if (scaledBoneCount > 0 || skippedDegenerateCount > 0)
+            {
+                Debug.Log(
+                    $"[OpenAvatarShield] 网格 '{srcMesh.name}' 绑定姿态骨骼缩放自适应补偿已生效：" +
+                    $"检测到 {scaledBoneCount} 根非 1.0 缩放骨骼（最大偏差 '{worstBone ?? "N/A"}' scale=({worstScale.x:F3},{worstScale.y:F3},{worstScale.z:F3})），" +
+                    $"跳过退化/镜像骨骼顶点 {skippedDegenerateCount} 个。");
             }
 
             mesh.vertices = vertices;
             mesh.SetUVs(uvChannel, uvMeta);
-            // Also populate UV(channel+1) = float2(z, 1.0) so lilToon's float2 uv3 + float2 uv4 reconstruct float4(x, amp, z, 1.0)!
+            // Also populate UV(channel+1) = float2(nonce1, 1.0) so lilToon's float2 uv3 + float2 uv4 reconstruct float4(nonce0, amp, nonce1, 1.0)
             if (uvChannel <= 6)
             {
                 mesh.SetUVs(uvChannel + 1, uvSplitSecond);
             }
-            mesh.bounds = ExpandBounds(mesh.bounds, options.scrambleAmplitude * 2.5f);
+            mesh.bounds = ExpandBounds(mesh.bounds, Mathf.Max(options.scrambleAmplitude, maxMeshDisplacement) * 2.5f);
             return mesh;
         }
 
@@ -386,52 +660,6 @@ namespace OpenAvatarShield.Editor
         {
             b.Expand(new Vector3(margin * 2f, margin * 2f, margin * 2f));
             return b;
-        }
-
-        private static void CheckRestPoseBoneScales(SkinnedMeshRenderer smr, Mesh mesh)
-        {
-            if (smr == null || mesh == null)
-            {
-                return;
-            }
-            Transform[] bones = smr.bones;
-            Matrix4x4[] bindposes = mesh.bindposes;
-            if (bones == null || bindposes == null)
-            {
-                return;
-            }
-            int count = Mathf.Min(bones.Length, bindposes.Length);
-            Matrix4x4 smrW2L = smr.transform.worldToLocalMatrix;
-            float maxDev = 0f;
-            string worstBone = null;
-            Vector3 worstScale = Vector3.one;
-
-            for (int b = 0; b < count; b++)
-            {
-                Transform bone = bones[b];
-                if (bone == null)
-                {
-                    continue;
-                }
-                Matrix4x4 m = smrW2L * bone.localToWorldMatrix * bindposes[b];
-                float sx = m.GetColumn(0).magnitude;
-                float sy = m.GetColumn(1).magnitude;
-                float sz = m.GetColumn(2).magnitude;
-                float dev = Mathf.Max(Mathf.Abs(sx - 1f), Mathf.Max(Mathf.Abs(sy - 1f), Mathf.Abs(sz - 1f)));
-                if (dev > maxDev)
-                {
-                    maxDev = dev;
-                    worstBone = bone.name;
-                    worstScale = new Vector3(sx, sy, sz);
-                }
-            }
-
-            if (maxDev > 0.02f)
-            {
-                Debug.LogWarning(
-                    $"[OpenAvatarShield] 检测到 SkinnedMeshRenderer '{smr.name}' 存在非 1.0 绑定姿态骨骼缩放：" +
-                    $"最大偏差骨骼 '{worstBone}' scale=({worstScale.x:F3},{worstScale.y:F3},{worstScale.z:F3})，可能导致局部顶点存在微小残差。");
-            }
         }
     }
 }

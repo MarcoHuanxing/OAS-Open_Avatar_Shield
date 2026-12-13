@@ -1,8 +1,8 @@
 {
   "name": "dev.open-avatar-shield.vrc",
-  "version": "0.3.0-dev",
+  "version": "1.0.0",
   "displayName": "OpenAvatarShield (NDMF Dual-Symmetric OSC & Shader Obfuscator)",
-  "description": "Zero-CRT, non-destructive NDMF TBN mesh obfuscator supporting both 56-bit Dual-Symmetric OSC XTEA (zero-LUT, runtime /avatar/change blueprint verification, 1-state FX) and v0.1 Offline LUT modes.",
+  "description": "Zero-CRT, zero-LUT, non-destructive NDMF TBN mesh & texture obfuscator powered by 56-bit Dual-Symmetric OSC XTEA with runtime /avatar/change blueprint verification and automatic lilToon companion adaptation.",
   "unity": "2022.3",
   "license": "MIT",
   "keywords": [

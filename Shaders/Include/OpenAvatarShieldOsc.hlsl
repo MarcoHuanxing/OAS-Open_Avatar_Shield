@@ -2,7 +2,7 @@
 #define OPEN_AVATAR_SHIELD_OSC_INCLUDED
 
 // ============================================================================
-// OpenAvatarShield v0.2 (MIT License) — Dual-Symmetric OSC XTEA Vertex Decryptor
+// OpenAvatarShield (MIT License) — Dual-Symmetric OSC XTEA Vertex Decryptor
 // Requires Shader Model 4.0+ (#pragma target 4.0) for native uint32 bit-ops.
 // Zero CRTs, zero LUT textures (0 KB extra VRAM), 56-bit runtime OSC key!
 //
@@ -77,28 +77,28 @@ inline void OasOscDecryptVertexWithParams(
     float3 T = tProj * rsqrt(tLenSq);
     float3 B = cross(N, T) * (tangentOS.w < 0.0 ? -1.0 : 1.0);
 
-    uint l0 = (uint)clamp(floor(key0 + 0.5), 0.0, 127.0);
-    uint l1 = (uint)clamp(floor(key1 + 0.5), 0.0, 127.0);
-    uint l2 = (uint)clamp(floor(key2 + 0.5), 0.0, 127.0);
-    uint l3 = (uint)clamp(floor(key3 + 0.5), 0.0, 127.0);
-    uint l4 = (uint)clamp(floor(key4 + 0.5), 0.0, 127.0);
-    uint l5 = (uint)clamp(floor(key5 + 0.5), 0.0, 127.0);
-    uint l6 = (uint)clamp(floor(key6 + 0.5), 0.0, 127.0);
-    uint l7 = (uint)clamp(floor(key7 + 0.5), 0.0, 127.0);
+    uint l0 = (uint)round(clamp(key0, 0.0, 127.0));
+    uint l1 = (uint)round(clamp(key1, 0.0, 127.0));
+    uint l2 = (uint)round(clamp(key2, 0.0, 127.0));
+    uint l3 = (uint)round(clamp(key3, 0.0, 127.0));
+    uint l4 = (uint)round(clamp(key4, 0.0, 127.0));
+    uint l5 = (uint)round(clamp(key5, 0.0, 127.0));
+    uint l6 = (uint)round(clamp(key6, 0.0, 127.0));
+    uint l7 = (uint)round(clamp(key7, 0.0, 127.0));
 
     uint kLo = l0 | (l1 << 7) | (l2 << 14) | (l3 << 21);
     uint kHi = l4 | (l5 << 7) | (l6 << 14) | (l7 << 21);
 
-    uint saltLo = (uint)clamp(floor(saltLoF + 0.5), 0.0, 16777215.0);
-    uint saltHi = (uint)clamp(floor(saltHiF + 0.5), 0.0, 16777215.0);
+    uint saltLo = (uint)round(clamp(saltLoF, 0.0, 16777215.0));
+    uint saltHi = (uint)round(clamp(saltHiF, 0.0, 16777215.0));
 
     uint k0 = kLo ^ (saltLo << 4);
     uint k1 = kHi ^ (saltHi << 4);
     uint k2 = ((kLo << 13) | (kHi >> 15)) ^ 0xA5A5F00Du ^ saltHi;
     uint k3 = ((kHi << 11) | (kLo >> 17)) ^ 0x5A5A1337u ^ saltLo;
 
-    uint nonce0 = (uint)clamp(floor(oasMeta.x + 0.5), 0.0, 16777215.0);
-    uint nonce1 = (uint)clamp(floor(oasMeta.z + 0.5), 0.0, 16777215.0);
+    uint nonce0 = (uint)round(clamp(oasMeta.x, 0.0, 16777215.0));
+    uint nonce1 = (uint)round(clamp(oasMeta.z, 0.0, 16777215.0));
 
     uint2 c = OasXtea16(nonce0, nonce1, k0, k1, k2, k3);
 

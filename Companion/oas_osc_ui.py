@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-OpenAvatarShield v0.3 Desktop GUI (MIT License)
+OpenAvatarShield 1.0 Desktop GUI (MIT License)
 Zero external dependencies — pure Python 3 stdlib!
 
 Default on Windows: Crisp HiDPI dark-mode native tkinter/ttk desktop window.
@@ -74,7 +74,7 @@ class CompanionController:
 
     def unlock_vault(self, vault_path: str, passphrase: str) -> dict[str, Any]:
         clean_path = str(vault_path).strip().strip('"').strip("'")
-        loaded, failed_bps, legacy_bps = osc.load_decrypted_vault_detailed(clean_path, passphrase)
+        loaded, failed_bps = osc.load_decrypted_vault_detailed(clean_path, passphrase)
         with self._lock:
             self.vault_path = clean_path
             self.keys = loaded
@@ -85,7 +85,6 @@ class CompanionController:
             "blueprints": sorted(loaded.keys()),
             "count": len(loaded),
             "skipped": failed_bps,
-            "legacy": legacy_bps,
         }
 
     def start_osc(self, listen_port: int | None = None, send_port: int | None = None, refresh_interval: float | None = None) -> dict[str, Any]:
@@ -200,7 +199,7 @@ def run_tk_gui(controller: CompanionController) -> None:
     RED = "#ef4444"
 
     root = tk.Tk()
-    root.title("OpenAvatarShield v0.3 — VRChat OSC 双对称解密助手")
+    root.title("OpenAvatarShield 1.0 — VRChat OSC 双对称解密助手")
     root.geometry("940x700")
     root.minsize(820, 600)
     root.configure(bg=BG)
@@ -227,7 +226,7 @@ def run_tk_gui(controller: CompanionController) -> None:
     # Top Header Banner
     header = ttk.Frame(root, style="Card.TFrame", padding=14)
     header.pack(fill="x", padx=12, pady=(12, 6))
-    ttk.Label(header, text="OpenAvatarShield v0.3 · OSC 双对称加密助手", style="Card.TLabel", font=(font_family, 13, "bold")).pack(side="left")
+    ttk.Label(header, text="OpenAvatarShield 1.0 · OSC 双对称加密助手", style="Card.TLabel", font=(font_family, 13, "bold")).pack(side="left")
     status_pill = tk.Label(header, text="● 未启动 OSC", bg="#334155", fg=MUTED, padx=10, pady=3, font=(font_family, 9, "bold"))
     status_pill.pack(side="right")
 
@@ -289,9 +288,7 @@ def run_tk_gui(controller: CompanionController) -> None:
                 bp_var.set(bps[0])
             msg = f"成功加载 {res['count']} 个授权蓝图！"
             if res.get("skipped"):
-                msg += f"\n\n注：已跳过 {len(res['skipped'])} 条使用旧口令的历史记录（{', '.join(res['skipped'][:3])}）。"
-            if res.get("legacy"):
-                msg += "\n\n注：检测到旧版 Mono SHA-1 兼容条目并已自动解锁，下次使用新版插件重新构建后将自动升级为纯 PBKDF2-SHA256。"
+                msg += f"\n\n注：已跳过 {len(res['skipped'])} 条口令不匹配的历史记录（{', '.join(res['skipped'][:3])}）。"
             messagebox.showinfo("密钥库已解锁", msg)
         except Exception as exc:
             messagebox.showerror("加载失败", str(exc))
@@ -530,7 +527,7 @@ WEB_DASHBOARD_HTML = """<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>OpenAvatarShield v0.3 OSC Companion</title>
+<title>OpenAvatarShield OSC Companion</title>
 <style>
   body { margin:0; font-family: system-ui, -apple-system, "Microsoft YaHei", sans-serif; background:#0f172a; color:#e2e8f0; }
   .wrap { max-width: 980px; margin: 24px auto; padding: 0 16px; }
@@ -550,7 +547,7 @@ WEB_DASHBOARD_HTML = """<!doctype html>
 <body>
 <div class="wrap">
   <div class="card">
-    <h1>OpenAvatarShield v0.3 · OSC 双对称加密伴侣 (Web 模式)</h1>
+    <h1>OpenAvatarShield 1.0 · OSC 双对称加密伴侣 (Web 模式)</h1>
     <div id="pill">状态加载中...</div>
     <div class="bar-bg"><div id="bar" class="bar-fill"></div></div>
     <div class="row">
@@ -684,7 +681,7 @@ def create_web_server(controller: CompanionController, host: str = "127.0.0.1", 
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="oas_osc_ui", description="OpenAvatarShield v0.3 Desktop GUI")
+    p = argparse.ArgumentParser(prog="oas_osc_ui", description="OpenAvatarShield 1.0 Desktop GUI")
     p.add_argument("--vault", type=str, default="OpenAvatarShieldVault/vault.oas.json")
     p.add_argument("--friends", type=str, default="OpenAvatarShieldVault/friends.oas.json")
     p.add_argument("--listen-port", type=int, default=9001)

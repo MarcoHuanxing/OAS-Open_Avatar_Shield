@@ -7,18 +7,14 @@ using UnityEngine;
 #if OAS_VRCSDK3_AVATARS
 using VRC.SDK3.Avatars.Components;
 using VRC.SDK3.Avatars.ScriptableObjects;
-using VRC.SDKBase;
 #endif
 
 namespace OpenAvatarShield.Editor
 {
     /// <summary>
-    /// Injects Expression Parameters and a minimal FX Animator layer:
-    /// - OscDualSymmetric (v0.2): 8 Synced Floats (64/256 bits, default 0.0, saved=false) +
-    ///   1 FX layer with 1 state (OscKeyPassThrough), 0 transitions, 0 ParameterDrivers,
-    ///   1 Direct BlendTree of 8 constant clips (material._OasKey0..7 = 127.0f).
-    ///   Secret 56-bit key is NEVER stored in .vrca!
-    /// - OfflineLut (v0.1): 1 Synced 8-bit Int (8/256 bits) + 1 FX layer (Locked/Unlocked).
+    /// Injects Expression Parameters (8 Synced Floats = 64/256 bits, default 0.0 in upload builds)
+    /// and a minimal 1-state FX Animator layer (Direct BlendTree with WD ON & normalization disabled
+    /// driving 8 Simple1D sub-trees -> material._OasKey0..7). Secret 56-bit key is NEVER stored in .vrca.
     /// </summary>
     internal sealed class AnimatorKeyPass : Pass<AnimatorKeyPass>
     {
@@ -45,14 +41,7 @@ namespace OpenAvatarShield.Editor
                 return;
             }
 
-            if (state.Mode == ShieldMode.OscDualSymmetric)
-            {
-                ExecuteOscDualSymmetric(context, context.AvatarRootObject, descriptor, state);
-            }
-            else
-            {
-                ExecuteOfflineLut(context, context.AvatarRootObject, descriptor, state);
-            }
+            ExecuteOscDualSymmetric(context, context.AvatarRootObject, descriptor, state);
 #endif
         }
 
@@ -70,7 +59,7 @@ namespace OpenAvatarShield.Editor
                 paramNames[i] = prefix + i;
             }
 
-            // ONLY allow Play Mode local preview defaults when running in Unity Editor Play Mode!
+            // ONLY allow Play Mode local preview defaults when running in Unity Editor Play Mode.
             // VRCSDK uploads run OnPreprocessAvatar in Edit Mode (Application.isPlaying == false),
             // so real uploads are ALWAYS locked (0.0).
             bool playModePreview = state.Options.allowPlayModeLocalUnlock && state.IsPlayMode;
@@ -141,9 +130,11 @@ namespace OpenAvatarShield.Editor
                     $"[OpenAvatarShield] Expression parameter sync budget exceeded ({totalCost}/{VRCExpressionParameters.MAX_PARAMETER_COST} bits) " +
                     "after adding 8 Synced Floats (64 bits) for OSC Dual-Symmetric mode.");
             }
+            descriptor.customExpressions = true;
             descriptor.expressionParameters = exprParams;
 
-            // 2. FX Controller: 1 layer, 1 state, 0 transitions, 0 ParameterDrivers, 1 Direct BlendTree (8 clips)
+            // 2. FX Controller: 1 layer, 1 state (WD ON), 0 transitions, 0 ParameterDrivers,
+            //    1 Direct BlendTree (OAS_One = 1.0, normalization disabled) -> 8x Simple1D (0..127)
             if (!TryCloneFxController(context, descriptor, "OAS_OSC_FX", out AnimatorController fxController, out int fxIndex))
             {
                 return;
@@ -198,13 +189,14 @@ namespace OpenAvatarShield.Editor
                 };
             }
             directTree.children = childMotions;
+            SetDirectBlendTreeNormalized(directTree, false);
 
             var sm = new AnimatorStateMachine { name = "OAS_OscKeyLayer" };
             context.AssetSaver.SaveAsset(sm);
             var passState = sm.AddState("OscKeyPassThrough");
             context.AssetSaver.SaveAsset(passState);
             passState.motion = directTree;
-            passState.writeDefaultValues = false;
+            passState.writeDefaultValues = true;
             sm.defaultState = passState;
 
             fxController.AddLayer(new AnimatorControllerLayer
@@ -356,186 +348,6 @@ namespace OpenAvatarShield.Editor
             });
         }
 
-        private static void ExecuteOfflineLut(
-            BuildContext context,
-            GameObject avatarRoot,
-            VRCAvatarDescriptor descriptor,
-            ShieldBuildContext state)
-        {
-            if (state.Secrets == null)
-            {
-                return;
-            }
-
-            string hash = state.Secrets.ShortHashHex;
-            int targetKey = state.Secrets.TargetKey;
-
-            string keyParamName = state.Options.randomizeParameterNames
-                ? ("OAS_K_" + hash)
-                : (string.IsNullOrWhiteSpace(state.Options.keyParameterName) ? "OAS_Key" : state.Options.keyParameterName.Trim());
-
-            var bitParamNames = new string[8];
-            for (int b = 0; b < 8; b++)
-            {
-                bitParamNames[b] = state.Options.randomizeParameterNames
-                    ? ("OAS_B" + b + "_" + hash)
-                    : ("_OasBit" + b);
-            }
-
-            state.ResolvedKeyParamName = keyParamName;
-            state.ResolvedBitParamNames = bitParamNames;
-
-            // 1. Expression Parameter: 1 Synced 8-bit Int (8 / 256 bits)
-            VRCExpressionParameters origExprParams = descriptor.expressionParameters;
-            VRCExpressionParameters exprParams = origExprParams != null
-                ? UnityEngine.Object.Instantiate(origExprParams)
-                : ScriptableObject.CreateInstance<VRCExpressionParameters>();
-            exprParams.name = (origExprParams != null ? origExprParams.name : "OAS_Params") + "_OAS";
-            context.AssetSaver.SaveAsset(exprParams);
-            if (origExprParams != null)
-            {
-                ObjectRegistry.RegisterReplacedObject(origExprParams, exprParams);
-            }
-
-            var list = new List<VRCExpressionParameters.Parameter>();
-            if (exprParams.parameters != null)
-            {
-                for (int i = 0; i < exprParams.parameters.Length; i++)
-                {
-                    var p = exprParams.parameters[i];
-                    if (p != null && p.name != keyParamName)
-                    {
-                        list.Add(p);
-                    }
-                }
-            }
-
-            list.Add(new VRCExpressionParameters.Parameter
-            {
-                name = keyParamName,
-                valueType = VRCExpressionParameters.ValueType.Int,
-                defaultValue = targetKey,
-                saved = false,
-                networkSynced = true
-            });
-
-            exprParams.parameters = list.ToArray();
-            int totalCost = exprParams.CalcTotalCost();
-            if (totalCost > VRCExpressionParameters.MAX_PARAMETER_COST)
-            {
-                Debug.LogError(
-                    $"[OpenAvatarShield] Expression parameter sync budget exceeded ({totalCost}/{VRCExpressionParameters.MAX_PARAMETER_COST} bits) " +
-                    $"after adding 8-bit Int '{keyParamName}'.");
-            }
-            descriptor.expressionParameters = exprParams;
-
-            // 2. FX Controller: 1 layer, 2 states (Locked/Unlocked + 8-bit Direct BlendTree)
-            if (!TryCloneFxController(context, descriptor, "OAS_FX_" + hash, out AnimatorController fxController, out int fxIndex))
-            {
-                return;
-            }
-
-            const string oneParam = "OAS_One";
-            EnsureParameter(fxController, oneParam, AnimatorControllerParameterType.Float, 0, 1.0f);
-            EnsureParameter(fxController, keyParamName, AnimatorControllerParameterType.Int, 0, 0f);
-            for (int b = 0; b < 8; b++)
-            {
-                float bitDefault = ((targetKey >> b) & 1) == 1 ? 1.0f : 0.0f;
-                EnsureParameter(fxController, bitParamNames[b], AnimatorControllerParameterType.Float, 0, bitDefault);
-            }
-
-            AnimationClip lockedClip = CreateConstantPropertyClip(
-                "OAS_Locked_" + hash, avatarRoot, state.ProtectedRenderers, MeshScramblePass.KeyPropertyName, 0.0f);
-            context.AssetSaver.SaveAsset(lockedClip);
-
-            var directTree = new BlendTree
-            {
-                name = "OAS_Key8BitSum_" + hash,
-                blendType = BlendTreeType.Direct,
-                useAutomaticThresholds = false
-            };
-            context.AssetSaver.SaveAsset(directTree);
-
-            var childMotions = new ChildMotion[8];
-            for (int b = 0; b < 8; b++)
-            {
-                AnimationClip bitZeroClip = CreateConstantPropertyClip(
-                    $"OAS_Bit{b}_0_{hash}", avatarRoot, state.ProtectedRenderers, MeshScramblePass.KeyPropertyName, 0.0f);
-                AnimationClip bitHighClip = CreateConstantPropertyClip(
-                    $"OAS_Bit{b}_1_{hash}", avatarRoot, state.ProtectedRenderers, MeshScramblePass.KeyPropertyName, 8.0f * (1 << b));
-                context.AssetSaver.SaveAsset(bitZeroClip);
-                context.AssetSaver.SaveAsset(bitHighClip);
-
-                var bitTree = new BlendTree
-                {
-                    name = $"OAS_BitTree{b}_{hash}",
-                    blendType = BlendTreeType.Simple1D,
-                    blendParameter = bitParamNames[b],
-                    useAutomaticThresholds = false
-                };
-                context.AssetSaver.SaveAsset(bitTree);
-                bitTree.children = new[]
-                {
-                    new ChildMotion { motion = bitZeroClip, threshold = 0.0f, timeScale = 1.0f },
-                    new ChildMotion { motion = bitHighClip, threshold = 1.0f, timeScale = 1.0f }
-                };
-
-                childMotions[b] = new ChildMotion
-                {
-                    motion = bitTree,
-                    timeScale = 1.0f,
-                    directBlendParameter = oneParam
-                };
-            }
-            directTree.children = childMotions;
-
-            var sm = new AnimatorStateMachine { name = "OAS_KeyLayer_" + hash };
-            context.AssetSaver.SaveAsset(sm);
-            var lockedState = sm.AddState("Locked");
-            context.AssetSaver.SaveAsset(lockedState);
-            lockedState.motion = lockedClip;
-            lockedState.writeDefaultValues = false;
-
-            var driver = lockedState.AddStateMachineBehaviour<VRCAvatarParameterDriver>();
-            context.AssetSaver.SaveAsset(driver);
-            driver.localOnly = true;
-            driver.parameters.Add(new VRC_AvatarParameterDriver.Parameter
-            {
-                type = VRC_AvatarParameterDriver.ChangeType.Set,
-                name = keyParamName,
-                value = targetKey
-            });
-
-            var unlockedState = sm.AddState("Unlocked");
-            context.AssetSaver.SaveAsset(unlockedState);
-            unlockedState.motion = directTree;
-            unlockedState.writeDefaultValues = false;
-            sm.defaultState = lockedState;
-
-            var toUnlocked = lockedState.AddTransition(unlockedState);
-            context.AssetSaver.SaveAsset(toUnlocked);
-            toUnlocked.hasExitTime = false;
-            toUnlocked.duration = 0f;
-            toUnlocked.canTransitionToSelf = false;
-            toUnlocked.AddCondition(AnimatorConditionMode.Equals, targetKey, keyParamName);
-
-            var toLocked = unlockedState.AddTransition(lockedState);
-            context.AssetSaver.SaveAsset(toLocked);
-            toLocked.hasExitTime = false;
-            toLocked.duration = 0f;
-            toLocked.canTransitionToSelf = false;
-            toLocked.AddCondition(AnimatorConditionMode.NotEqual, targetKey, keyParamName);
-
-            fxController.AddLayer(new AnimatorControllerLayer
-            {
-                name = "OAS_KeyDriver_" + hash,
-                defaultWeight = 1.0f,
-                stateMachine = sm
-            });
-
-            AssignFxController(descriptor, fxController, fxIndex);
-        }
-
         private static bool TryCloneFxController(
             BuildContext context,
             VRCAvatarDescriptor descriptor,
@@ -625,6 +437,21 @@ namespace OpenAvatarShield.Editor
                 defaultInt = defaultInt,
                 defaultFloat = defaultFloat
             });
+        }
+
+        private static void SetDirectBlendTreeNormalized(BlendTree tree, bool normalized)
+        {
+            if (tree == null)
+            {
+                return;
+            }
+            var so = new SerializedObject(tree);
+            SerializedProperty prop = so.FindProperty("m_NormalizedBlendValues");
+            if (prop != null)
+            {
+                prop.boolValue = normalized;
+                so.ApplyModifiedPropertiesWithoutUndo();
+            }
         }
 
         private static AnimationClip CreateConstantPropertyClip(

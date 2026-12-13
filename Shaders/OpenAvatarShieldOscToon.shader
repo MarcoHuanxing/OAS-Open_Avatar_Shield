@@ -33,6 +33,7 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
         _OasSaltHi ("OAS Public Salt Hi (24-bit)", Float) = 0
         _OasAmplitudeScale ("OAS Amplitude Scale", Float) = 1.0
         _OasTexEncrypted ("OAS Texture Encrypted", Float) = 0
+        [Enum(Off, 0, Diagnostics, 1)] _OasDebugMode ("OAS Debug Mode", Float) = 0
     }
 
     SubShader
@@ -70,6 +71,7 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
             float4 _MainTex_ST;
             float4 _MainTex_TexelSize;
             float _OasTexEncrypted;
+            float _OasDebugMode;
             fixed4 _Color;
 
             fixed4 _ShadeColor;
@@ -101,6 +103,7 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
                 float3 shAmb    : TEXCOORD3;
                 SHADOW_COORDS(4)
                 UNITY_FOG_COORDS(5)
+                float4 oasMeta  : TEXCOORD6;
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
@@ -112,6 +115,7 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
 
                 OAS_OSC_DECRYPT_VERTEX(v.vertex, v.normal, v.tangent, v.texcoord3);
+                o.oasMeta = v.texcoord3;
 
                 o.pos = UnityObjectToClipPos(v.vertex);
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
@@ -125,6 +129,15 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
 
             fixed4 frag(v2f i) : SV_Target
             {
+                if (_OasDebugMode > 0.5)
+                {
+                    float keySum = _OasKey0 + _OasKey1 + _OasKey2 + _OasKey3 + _OasKey4 + _OasKey5 + _OasKey6 + _OasKey7;
+                    if (i.oasMeta.w < 0.5) return fixed4(1.0, 0.0, 1.0, 1.0);
+                    if (i.oasMeta.y <= 1e-6) return fixed4(0.2, 0.6, 1.0, 1.0);
+                    if (keySum < 0.5) return fixed4(1.0, 0.15, 0.15, 1.0);
+                    return fixed4(0.15, 0.95, 0.35, 1.0);
+                }
+
                 fixed4 albedo = OasSampleEncryptedTex2D(
                     _MainTex, _MainTex_TexelSize, i.uv, _OasTexEncrypted,
                     _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,

@@ -12,9 +12,9 @@ using VRC.Core;
 namespace OpenAvatarShield.Editor
 {
     /// <summary>
-    /// Top-level NDMF plugin entry for OpenAvatarShield (v0.2).
-    /// Supports both Dual-Symmetric OSC XTEA mode (56-bit key in external encrypted vault,
-    /// zero LUTs, zero CRTs, 1-state FX) and v0.1 Offline LUT mode.
+    /// Top-level NDMF plugin entry for OpenAvatarShield (v1.0.0).
+    /// Dual-Symmetric OSC XTEA-64/128: 56-bit key in external authenticated local vault,
+    /// zero LUTs, zero CRTs, 1-state FX pass-through.
     /// </summary>
     internal sealed class AvatarShieldPlugin : Plugin<AvatarShieldPlugin>
     {
@@ -41,7 +41,6 @@ namespace OpenAvatarShield.Editor
                     state.Options = new ShieldOptions
                     {
                         enabled = src.enabled,
-                        mode = src.mode,
                         lockedMode = src.lockedMode,
                         fallbackReplacementObject = src.fallbackReplacementObject,
                         useDefaultVrcRobotFallback = src.useDefaultVrcRobotFallback,
@@ -51,10 +50,8 @@ namespace OpenAvatarShield.Editor
                         progressBarSize = src.progressBarSize,
                         bindBlueprintId = src.bindBlueprintId,
                         overrideBlueprintId = src.overrideBlueprintId,
-                        customSalt = src.customSalt,
                         oscParamPrefix = src.oscParamPrefix,
                         vaultFilePath = src.vaultFilePath,
-                        vaultPassphrase = src.vaultPassphrase,
                         allowPlayModeLocalUnlock = src.allowPlayModeLocalUnlock,
                         scrambleAmplitude = src.scrambleAmplitude,
                         maxJointLbsError = src.maxJointLbsError,
@@ -64,17 +61,7 @@ namespace OpenAvatarShield.Editor
                         encryptMainTextures = src.encryptMainTextures,
                         autoAdaptLilToon = src.autoAdaptLilToon,
                         autoSwapUnsupportedShaders = src.autoSwapUnsupportedShaders,
-                        enableMemeNameObfuscation = src.enableMemeNameObfuscation,
-                        memeTokensCsv = src.memeTokensCsv,
-                        memeNameTokenLength = src.memeNameTokenLength,
-                        preserveMmdBlendShapes = src.preserveMmdBlendShapes,
-                        preserveBaseVisemeAndEyelidBlendShapes = src.preserveBaseVisemeAndEyelidBlendShapes,
-                        preserveMmdBodyObject = src.preserveMmdBodyObject,
-                        memeObfuscateBlendShapes = src.memeObfuscateBlendShapes,
-                        memeObfuscateNonBoneObjects = src.memeObfuscateNonBoneObjects,
-                        memeObfuscateAssetNames = src.memeObfuscateAssetNames,
                         injectFxLayer = src.injectFxLayer,
-                        keyParameterName = src.keyParameterName,
                         randomizeParameterNames = src.randomizeParameterNames,
                         excludedRenderers = src.excludedRenderers ?? Array.Empty<Renderer>()
                     };
@@ -99,6 +86,7 @@ namespace OpenAvatarShield.Editor
                             state.Options.fallbackReplacementObject = null;
                         }
                     }
+
                     if (state.Options.customProgressBarRenderer != null)
                     {
                         if (state.Options.customProgressBarRenderer.transform.IsChildOf(ctx.AvatarRootObject.transform))
@@ -125,21 +113,9 @@ namespace OpenAvatarShield.Editor
                     }
 
                     state.IsPlayMode = Application.isPlaying && !BuildPipeline.isBuildingPlayer;
-                    state.Mode = state.Options.mode;
                     state.EffectiveBlueprintId = ResolveBlueprintId(ctx.AvatarRootObject, state.Options);
 
-                    if (state.Mode == ShieldMode.OscDualSymmetric)
-                    {
-                        InitializeOscDualSymmetric(state);
-                    }
-                    else
-                    {
-                        state.Secrets = KeyDerivation.DeriveBuildSecrets(
-                            state.EffectiveBlueprintId,
-                            state.Options.customSalt);
-                        state.LutTexture = KeyDerivation.CreatePermLutTexture(state.Secrets);
-                        ctx.AssetSaver.SaveAsset(state.LutTexture);
-                    }
+                    InitializeOscDualSymmetric(state);
 
                     state.Enabled = true;
                     UnityEngine.Object.DestroyImmediate(config);
@@ -157,7 +133,6 @@ namespace OpenAvatarShield.Editor
                 .Then.Run(MaterialPatchPass.Instance)
                 .Then.Run(TextureScramblePass.Instance)
                 .Then.Run(AnimatorKeyPass.Instance)
-                .Then.Run(MemeNameObfuscatePass.Instance)
                 .Then.Run("Log OpenAvatarShield Build Summary", ctx =>
                 {
                     var state = ctx.GetState<ShieldBuildContext>();
@@ -166,28 +141,18 @@ namespace OpenAvatarShield.Editor
                         return;
                     }
 
-                    if (state.Mode == ShieldMode.OscDualSymmetric)
+                    int syncBits = 0;
+                    if (state.Options.injectFxLayer && state.ProtectedRenderers.Count > 0)
                     {
-                        int syncBits = 0;
-                        if (state.Options.injectFxLayer && state.ProtectedRenderers.Count > 0)
-                        {
-                            syncBits = state.Options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? 72 : 64;
-                        }
-                        Debug.Log(
-                            $"[OpenAvatarShield v0.3 OSC-XTEA] Protected {state.ScrambledMeshCount} mesh(es) ({state.ScrambledVertexCount} vertices), " +
-                            $"encrypted {state.EncryptedTextureCount} texture(s), meme-renamed {state.MemeRenamedBlendShapes} blendshape(s)/{state.MemeRenamedObjects} obj(s), " +
-                            $"skipped {state.SkippedRendererCount} incompatible renderer(s) | " +
-                            $"Blueprint='{state.EffectiveBlueprintId}', 56-bit Key stored ONLY in '{state.VaultSavedPath}', " +
-                            $"Sync Cost={syncBits}/256 bits, CRTs=0, LUTs=0.");
+                        syncBits = state.Options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? 72 : 64;
                     }
-                    else
-                    {
-                        Debug.Log(
-                            $"[OpenAvatarShield v0.1 Offline-LUT] Protected {state.ScrambledMeshCount} mesh(es) ({state.ScrambledVertexCount} vertices), " +
-                            $"skipped {state.SkippedRendererCount} incompatible renderer(s) | " +
-                            $"Blueprint='{state.EffectiveBlueprintId}', 8-bit Key={state.Secrets.TargetKey}, " +
-                            $"Sync Cost={(state.Options.injectFxLayer && state.ProtectedRenderers.Count > 0 ? "8/256 bits" : "0/256 bits")}, CRTs=0.");
-                    }
+
+                    Debug.Log(
+                        $"[OpenAvatarShield] Protected {state.ScrambledMeshCount} mesh(es) ({state.ScrambledVertexCount} vertices), " +
+                        $"encrypted {state.EncryptedTextureCount} texture(s), " +
+                        $"skipped {state.SkippedRendererCount} incompatible renderer(s) | " +
+                        $"Blueprint='{state.EffectiveBlueprintId}', 56-bit Key stored ONLY in '{state.VaultSavedPath}', " +
+                        $"Sync Cost={syncBits}/256 bits, CRTs=0, LUTs=0.");
                 });
         }
 
@@ -228,11 +193,7 @@ namespace OpenAvatarShield.Editor
                 return;
             }
 
-            string prefsPass = EditorPrefs.GetString(EditorPrefsPassphraseKey, string.Empty);
-            string passphrase = !string.IsNullOrEmpty(prefsPass)
-                ? prefsPass
-                : state.Options.vaultPassphrase;
-
+            string passphrase = EditorPrefs.GetString(EditorPrefsPassphraseKey, string.Empty);
             if (string.IsNullOrEmpty(passphrase))
             {
                 Debug.LogError(
@@ -281,7 +242,6 @@ namespace OpenAvatarShield.Editor
         private static readonly System.Collections.Generic.HashSet<string> WarnedBlueprintNames =
             new System.Collections.Generic.HashSet<string>();
 
-        // Play Mode / NDMF clones append "(Clone)"; strip it so the fallback ID matches the Edit Mode name.
         private static string StableRootName(GameObject root)
         {
             string n = root.name;

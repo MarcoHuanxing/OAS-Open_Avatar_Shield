@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-OpenAvatarShield v0.3 OSC Companion Core (MIT License)
+OpenAvatarShield 1.0 OSC Companion Core (MIT License)
 Zero external dependencies — pure Python 3 stdlib!
 
 Features:
@@ -203,16 +203,8 @@ def decrypt_vault_entry(
 
     enc_key, mac_key = _derive_master_key(passphrase, salt, iterations, hash_name="sha256")
     actual_mac = _compute_entry_mac(mac_key, bp, prefix, salt, nonce, ciphertext)
-    used_legacy_sha1 = False
     if not hmac.compare_digest(actual_mac, expected_mac):
-        # Legacy compatibility fallback: some Unity Mono profiles silently fall back to SHA-1 in Rfc2898DeriveBytes
-        legacy_enc, legacy_mac_key = _derive_master_key(passphrase, salt, iterations, hash_name="sha1")
-        legacy_mac = _compute_entry_mac(legacy_mac_key, bp, prefix, salt, nonce, ciphertext)
-        if hmac.compare_digest(legacy_mac, expected_mac):
-            enc_key = legacy_enc
-            used_legacy_sha1 = True
-        else:
-            raise ValueError("Vault MAC verification failed (wrong passphrase or tampered vault).")
+        raise ValueError("Vault MAC verification failed (wrong passphrase or tampered vault).")
 
     plaintext = _hmac_sha256_ctr_xor(enc_key, nonce, ciphertext)
     obj = json.loads(plaintext.decode("utf-8"))
@@ -221,15 +213,13 @@ def decrypt_vault_entry(
     limbs = obj.get("limbs")
     if not isinstance(limbs, list) or len(limbs) != 8 or any(not (0 <= int(x) <= 127) for x in limbs):
         raise ValueError("Decrypted 56-bit key limbs are malformed.")
-    if used_legacy_sha1:
-        obj["_legacy_kdf"] = "pbkdf2_sha1"
     return obj
 
 
 def load_decrypted_vault_detailed(
     vault_path: str | Path,
     passphrase: str,
-) -> tuple[dict[str, dict[str, Any]], list[str], list[str]]:
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
     clean_path = Path(str(vault_path).strip().strip('"').strip("'"))
     raw = json.loads(clean_path.read_text(encoding="utf-8-sig"))
     iterations = int(raw.get("iterations", PBKDF2_ITERATIONS))
@@ -239,13 +229,9 @@ def load_decrypted_vault_detailed(
 
     decrypted: dict[str, dict[str, Any]] = {}
     failed_bps: list[str] = []
-    legacy_bps: list[str] = []
     for bp, entry in entries.items():
         try:
-            dec = decrypt_vault_entry(passphrase, bp, entry, iterations=iterations)
-            if dec.get("_legacy_kdf"):
-                legacy_bps.append(bp)
-            decrypted[bp] = dec
+            decrypted[bp] = decrypt_vault_entry(passphrase, bp, entry, iterations=iterations)
         except ValueError:
             failed_bps.append(bp)
 
@@ -259,11 +245,11 @@ def load_decrypted_vault_detailed(
             "请勾选「显示口令」核对与 Unity Inspector「本地密钥库口令」是否完全一致；"
             "注意 Play Mode 不会写入密钥库，须在 Edit Mode 正式构建/上传。"
         )
-    return decrypted, failed_bps, legacy_bps
+    return decrypted, failed_bps
 
 
 def load_decrypted_vault(vault_path: str | Path, passphrase: str) -> dict[str, dict[str, Any]]:
-    decrypted, _, _ = load_decrypted_vault_detailed(vault_path, passphrase)
+    decrypted, _ = load_decrypted_vault_detailed(vault_path, passphrase)
     return decrypted
 
 
@@ -375,7 +361,7 @@ class FriendRegistry:
         self.save()
         return added
 
-    def fetch_vrchat_friends_api(self, auth_cookie: str, user_agent: str = "OpenAvatarShield/0.3") -> int:
+    def fetch_vrchat_friends_api(self, auth_cookie: str, user_agent: str = "OpenAvatarShield/1.0") -> int:
         """Optional: fetch online + offline friends from VRChat REST API using user's auth cookie."""
         cookie = auth_cookie.strip()
         if not cookie:
@@ -777,7 +763,7 @@ class OscCompanionDaemon:
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="oas_osc_companion",
-        description="OpenAvatarShield v0.3 OSC Companion — runtime blueprintId check, isFriend guard & 56-bit key injector.",
+        description="OpenAvatarShield 1.0 OSC Companion — runtime blueprintId check, isFriend guard & 56-bit key injector.",
     )
     p.add_argument("--vault", type=Path, default=Path("OpenAvatarShieldVault/vault.oas.json"), help="Path to vault.oas.json")
     p.add_argument("--passphrase", type=str, default=None, help="Vault passphrase (omit to prompt securely)")

@@ -4,7 +4,7 @@
 #include "OpenAvatarShieldOsc.hlsl"
 
 // ============================================================================
-// OpenAvatarShield v0.3 (MIT License) — Zero-CRT 16x16 Feistel Texture Decryptor
+// OpenAvatarShield (MIT License) — Zero-CRT 16x16 Feistel Texture Decryptor
 // Uses a 4-round 8-bit balanced Feistel bijection on tile indices [0..255] +
 // per-tile 6-way RGB channel permutation + tex2Dgrad half-texel clamped fetch.
 // Zero CRTs, zero LUT textures, zero mipmap tile seams!
@@ -63,19 +63,19 @@ inline fixed4 OasSampleEncryptedTex2D(
     float2 dy = ddy(uv);
     float2 uv01 = frac(uv);
 
-    uint l0 = (uint)clamp(floor(key0 + 0.5), 0.0, 127.0);
-    uint l1 = (uint)clamp(floor(key1 + 0.5), 0.0, 127.0);
-    uint l2 = (uint)clamp(floor(key2 + 0.5), 0.0, 127.0);
-    uint l3 = (uint)clamp(floor(key3 + 0.5), 0.0, 127.0);
-    uint l4 = (uint)clamp(floor(key4 + 0.5), 0.0, 127.0);
-    uint l5 = (uint)clamp(floor(key5 + 0.5), 0.0, 127.0);
-    uint l6 = (uint)clamp(floor(key6 + 0.5), 0.0, 127.0);
-    uint l7 = (uint)clamp(floor(key7 + 0.5), 0.0, 127.0);
+    uint l0 = (uint)round(clamp(key0, 0.0, 127.0));
+    uint l1 = (uint)round(clamp(key1, 0.0, 127.0));
+    uint l2 = (uint)round(clamp(key2, 0.0, 127.0));
+    uint l3 = (uint)round(clamp(key3, 0.0, 127.0));
+    uint l4 = (uint)round(clamp(key4, 0.0, 127.0));
+    uint l5 = (uint)round(clamp(key5, 0.0, 127.0));
+    uint l6 = (uint)round(clamp(key6, 0.0, 127.0));
+    uint l7 = (uint)round(clamp(key7, 0.0, 127.0));
 
     uint kLo = l0 | (l1 << 7) | (l2 << 14) | (l3 << 21);
     uint kHi = l4 | (l5 << 7) | (l6 << 14) | (l7 << 21);
-    uint saltLo = (uint)clamp(floor(saltLoF + 0.5), 0.0, 16777215.0);
-    uint saltHi = (uint)clamp(floor(saltHiF + 0.5), 0.0, 16777215.0);
+    uint saltLo = (uint)round(clamp(saltLoF, 0.0, 16777215.0));
+    uint saltHi = (uint)round(clamp(saltHiF, 0.0, 16777215.0));
 
     uint k0 = kLo ^ (saltLo << 4);
     uint k1 = kHi ^ (saltHi << 4);

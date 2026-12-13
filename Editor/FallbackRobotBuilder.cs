@@ -15,7 +15,7 @@ namespace OpenAvatarShield.Editor
     /// Resolves or instantiates the locked-state fallback stand-in model (VRChat SDK default Robot,
     /// user-provided Prefab/FBX/child object, or a zero-dependency procedural mini robot) and
     /// guarantees EVERY Renderer under it is excluded from mesh scrambling, material patching,
-    /// texture encryption, and meme renaming.
+    /// and texture encryption.
     /// </summary>
     internal static class FallbackRobotBuilder
     {

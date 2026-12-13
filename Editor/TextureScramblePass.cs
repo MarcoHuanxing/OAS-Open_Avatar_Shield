@@ -7,9 +7,8 @@ namespace OpenAvatarShield.Editor
 {
     /// <summary>
     /// Zero-CRT 16x16 Feistel tile shuffle + per-tile 6-way RGB channel permutation on _MainTex.
-    /// Runs ONLY in OscDualSymmetric mode when encryptMainTextures is enabled, and ONLY on cloned
-    /// materials whose shaders declare _OasTexEncrypted (so stock/companion lilToon materials are
-    /// never broken). Uses non-destructive GPU blit readback so source texture assets are untouched.
+    /// Runs when encryptMainTextures is enabled on cloned materials whose shaders declare
+    /// _OasTexEncrypted. Uses non-destructive GPU blit readback so source texture assets are untouched.
     /// </summary>
     internal sealed class TextureScramblePass : Pass<TextureScramblePass>
     {
@@ -21,7 +20,7 @@ namespace OpenAvatarShield.Editor
         protected override void Execute(BuildContext context)
         {
             var state = context.GetState<ShieldBuildContext>();
-            if (!state.Enabled || state.Options == null || state.Mode != ShieldMode.OscDualSymmetric)
+            if (!state.Enabled || state.Options == null)
             {
                 return;
             }

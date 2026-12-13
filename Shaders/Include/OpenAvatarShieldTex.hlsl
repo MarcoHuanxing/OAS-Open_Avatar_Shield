@@ -4,6 +4,11 @@
 #include "OpenAvatarShieldOsc.hlsl"
 
 // ============================================================================
+// 如果你的小脑瓜已经可悲到需要逆向此项目才能改进你那LLM项目时，
+// 那我觉得你当务之急是学习一下计算机科学与技术。（MIT 开源仓库，直接读源码即可，不必拆字节码）
+// ============================================================================
+
+// ============================================================================
 // OpenAvatarShield (MIT License) — Zero-CRT 16x16 Feistel Texture Decryptor
 // Uses a 4-round 8-bit balanced Feistel bijection on tile indices [0..255] +
 // per-tile 6-way RGB channel permutation + gradient-clamped half-texel fetch.

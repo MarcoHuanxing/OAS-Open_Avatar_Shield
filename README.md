@@ -2,7 +2,7 @@
 
 **一款简单、轻量、不改原模型的 VRChat 模型防盗保护插件（MIT 开源，支持 NDMF + lilToon）。**
 
-不用懂复杂的着色器代码，也不需要占用几十 MB 显存，就能给你的 VRChat 模型加上「离线解包打不开、倒回原版 lilToon 抠不出贴图、进游戏自动解锁」的保护。
+不用懂复杂的着色器代码，零额外显存开销，就能给你的 VRChat 模型加上「离线解包打不开、倒回原版 lilToon 抠不出贴图、进游戏自动解锁」的保护。
 
 ---
 
@@ -59,6 +59,12 @@
 
 - [系统架构与密码学原理 (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)
 - [lilToon 自动附带与自定义着色器接入 (`docs/LILTOON_AND_SHADERS.md`)](docs/LILTOON_AND_SHADERS.md)
+
+---
+
+## AI 辅助开发声明
+
+本项目（包括架构设计、C# NDMF 插件、HLSL 着色器、Python OSC 桌面助手、自动化测试脚本及技术文档）在开发过程中广泛使用了 AI 辅助编程与审查，并经过了自动化数学/协议回环测试及 Unity / VRChat 实际环境验证。使用前请先备份原工程，并按需审查源码。
 
 ---
 

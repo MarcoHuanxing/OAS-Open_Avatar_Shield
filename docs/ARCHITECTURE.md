@@ -4,17 +4,17 @@
 
 ---
 
-## 1. 架构对比
+## 1. 核心特性与技术指标
 
-| 维度 | 传统重型 CRT 方案 | **OpenAvatarShield v1.0.0 (`OSC XTEA`)** |
-| --- | --- | --- |
-| **密钥存放位置** | 离线内嵌于 `.vrca` | **仅存佩戴者本地认证加密密钥库（绝不入包）** |
-| **离线防盗强度** | 客户端白盒混淆 | **$2^{56}$ 密码学隔离 + `avtr_` HMAC 加盐（无密钥离线不可解）** |
-| **运行时蓝图校验** | 不支持 | **支持（OSC `9001` `/avatar/change` 实时校验并参与 HMAC 派生）** |
-| **CRT / LUT 显存** | ~42 MB（12 张轮询 CRT） | **0 KB（0 CRT，0 LUT 贴图）** |
-| **同步参数预算** | 48 / 256 bits | **64 / 256 bits（Fallback + 进度条 65 bits；`feat/async-20bit-sync` 分支支持 20 / 256 bits）** |
-| **FX / Action 状态机** | 319 Action + 289 Driver | **1 FX 层 / 1 状态 / 0 转移 / 0 Driver** |
-| **渲染器侵入性** | 掏空 Body + 6 粒子假身 | **保留原生 `SkinnedMeshRenderer` 与 BlendShape** |
+| 维度 | **OpenAvatarShield v1.0.0 (`OSC XTEA`)** |
+| --- | --- |
+| **密钥存放位置** | **仅存佩戴者本地认证加密密钥库（绝不入包）** |
+| **离线防盗强度** | **$2^{56}$ 密码学隔离 + `avtr_` HMAC 加盐（无密钥离线不可解）** |
+| **运行时蓝图校验** | **支持（OSC `9001` `/avatar/change` 实时校验并参与 HMAC 派生）** |
+| **CRT / LUT 显存** | **0 KB（0 CRT，0 LUT 贴图）** |
+| **同步参数预算** | **64 / 256 bits（Fallback + 进度条 65 bits；`feat/async-20bit-sync` 分支支持 20 / 256 bits）** |
+| **FX 状态机结构** | **1 FX 层 / 1 状态 / 0 转移 / 0 Driver（Sync64 直传）** |
+| **渲染器侵入性** | **保留原生 `SkinnedMeshRenderer` 与 BlendShape** |
 
 ---
 

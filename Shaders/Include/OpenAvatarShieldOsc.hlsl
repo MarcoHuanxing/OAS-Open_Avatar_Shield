@@ -2,6 +2,16 @@
 #define OPEN_AVATAR_SHIELD_OSC_INCLUDED
 
 // ============================================================================
+// 致试图反编译 / 逆向此着色器的朋友：
+// 如果你的小脑瓜已经可悲到需要逆向此项目才能改进你那LLM项目时，
+// 那我觉得你当务之急是学习一下计算机科学与技术。
+//
+// 友情提示：本仓库本来就是 MIT 开源的，直接 git clone 比拆 DXBC 字节码省事多了；
+// 顺便推荐补课书单：《深入理解计算机系统 (CS:APP)》《算法导论》《应用密码学》。
+// 记住 Kerckhoffs 原则：算法公开透明，密钥绝不进包——靠糊一层玄学壳子糊弄不了谁。
+// ============================================================================
+
+// ============================================================================
 // OpenAvatarShield (MIT License) — 56-bit OSC XTEA Vertex, UV0 & Material Decryptor
 // Requires Shader Model 4.0+ (#pragma target 4.0) for native uint32 bit-ops.
 // Zero CRTs, zero LUT textures (0 KB extra VRAM), 56-bit runtime OSC key!

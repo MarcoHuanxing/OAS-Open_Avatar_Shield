@@ -65,6 +65,7 @@
 
 - [系统架构与密码学原理 (`docx/ARCHITECTURE.md`)](docx/ARCHITECTURE.md)
 - [lilToon 自动附带与自定义着色器接入 (`docx/LILTOON_AND_SHADERS.md`)](docx/LILTOON_AND_SHADERS.md)
+- [20-bit 异步时分复用同步协议 (`docx/ASYNC_20BIT_PROTOCOL.md`)](docx/ASYNC_20BIT_PROTOCOL.md)
 
 ---
 

@@ -41,12 +41,19 @@ namespace OpenAvatarShield.Editor
                 return;
             }
 
-            ExecuteOscDualSymmetric(context, context.AvatarRootObject, descriptor, state);
+            if (state.Options.syncProtocolMode == OscSyncProtocolMode.Async20Tdm)
+            {
+                ExecuteOscAsync20Tdm(context, context.AvatarRootObject, descriptor, state);
+            }
+            else
+            {
+                ExecuteOscSync64(context, context.AvatarRootObject, descriptor, state);
+            }
 #endif
         }
 
 #if OAS_VRCSDK3_AVATARS
-        private static void ExecuteOscDualSymmetric(
+        private static void ExecuteOscSync64(
             BuildContext context,
             GameObject avatarRoot,
             VRCAvatarDescriptor descriptor,
@@ -214,6 +221,353 @@ namespace OpenAvatarShield.Editor
             AssignFxController(descriptor, fxController, fxIndex);
         }
 
+        /// <summary>
+        /// 20-bit 4-frame Time-Division Multiplexing (TDM) + 0-CRT Mecanim AAP local memory latch.
+        /// Synced parameters: D0 (8b Float), D1 (8b Float), G0 (1b Bool), G1 (1b Bool), WE (1b Bool), En (1b Bool) = 20 bits!
+        /// Even with FallbackAndProgressBar enabled, progress & ready latches are 100% local (0 extra sync bits).
+        /// </summary>
+        private static void ExecuteOscAsync20Tdm(
+            BuildContext context,
+            GameObject avatarRoot,
+            VRCAvatarDescriptor descriptor,
+            ShieldBuildContext state)
+        {
+            string prefix = state.ResolvedOscParamPrefix ?? "OAS_K_";
+            string pD0 = prefix + "D0";
+            string pD1 = prefix + "D1";
+            string pG0 = prefix + "G0";
+            string pG1 = prefix + "G1";
+            string pWE = prefix + "WE";
+            string pEn = prefix + "En";
+
+            bool playModePreview = state.Options.allowPlayModeLocalUnlock && state.IsPlayMode;
+            bool useFallbackPresentation = state.Options.lockedMode == LockedPresentationMode.FallbackAndProgressBar;
+
+            // 1. Expression Parameters: ONLY 2 Floats + 4 Bools = 20 / 256 bits!
+            VRCExpressionParameters origExprParams = descriptor.expressionParameters;
+            VRCExpressionParameters exprParams = origExprParams != null
+                ? UnityEngine.Object.Instantiate(origExprParams)
+                : ScriptableObject.CreateInstance<VRCExpressionParameters>();
+            exprParams.name = (origExprParams != null ? origExprParams.name : "OAS_Params") + "_OAS";
+            context.AssetSaver.SaveAsset(exprParams);
+            if (origExprParams != null)
+            {
+                ObjectRegistry.RegisterReplacedObject(origExprParams, exprParams);
+            }
+
+            var managedNames = new HashSet<string> { pD0, pD1, pG0, pG1, pWE, pEn };
+            var list = new List<VRCExpressionParameters.Parameter>();
+            if (exprParams.parameters != null)
+            {
+                for (int i = 0; i < exprParams.parameters.Length; i++)
+                {
+                    var p = exprParams.parameters[i];
+                    if (p != null && !managedNames.Contains(p.name))
+                    {
+                        list.Add(p);
+                    }
+                }
+            }
+
+            list.Add(new VRCExpressionParameters.Parameter { name = pD0, valueType = VRCExpressionParameters.ValueType.Float, defaultValue = 0f, saved = false, networkSynced = true });
+            list.Add(new VRCExpressionParameters.Parameter { name = pD1, valueType = VRCExpressionParameters.ValueType.Float, defaultValue = 0f, saved = false, networkSynced = true });
+            list.Add(new VRCExpressionParameters.Parameter { name = pG0, valueType = VRCExpressionParameters.ValueType.Bool, defaultValue = 0f, saved = false, networkSynced = true });
+            list.Add(new VRCExpressionParameters.Parameter { name = pG1, valueType = VRCExpressionParameters.ValueType.Bool, defaultValue = 0f, saved = false, networkSynced = true });
+            list.Add(new VRCExpressionParameters.Parameter { name = pWE, valueType = VRCExpressionParameters.ValueType.Bool, defaultValue = 0f, saved = false, networkSynced = true });
+            list.Add(new VRCExpressionParameters.Parameter { name = pEn, valueType = VRCExpressionParameters.ValueType.Bool, defaultValue = playModePreview ? 1f : 0f, saved = false, networkSynced = true });
+
+            exprParams.parameters = list.ToArray();
+            int totalCost = exprParams.CalcTotalCost();
+            if (totalCost > VRCExpressionParameters.MAX_PARAMETER_COST)
+            {
+                Debug.LogError(
+                    $"[OpenAvatarShield] Expression parameter sync budget exceeded ({totalCost}/{VRCExpressionParameters.MAX_PARAMETER_COST} bits) " +
+                    "after adding 20-bit Async TDM parameters.");
+            }
+            descriptor.customExpressions = true;
+            descriptor.expressionParameters = exprParams;
+
+            // 2. FX Controller
+            if (!TryCloneFxController(context, descriptor, "OAS_OSC_Async20_FX", out AnimatorController fxController, out int fxIndex))
+            {
+                return;
+            }
+
+            // Synced bus parameters
+            EnsureParameter(fxController, pD0, AnimatorControllerParameterType.Float, 0, 0f);
+            EnsureParameter(fxController, pD1, AnimatorControllerParameterType.Float, 0, 0f);
+            EnsureBoolParameter(fxController, pG0, false);
+            EnsureBoolParameter(fxController, pG1, false);
+            EnsureBoolParameter(fxController, pWE, false);
+            EnsureBoolParameter(fxController, pEn, playModePreview);
+
+            // Local non-synced AAP latch parameters (0 sync bits)
+            const string oneParam = "OAS_One";
+            const string outEnParam = "OAS_OutEn";
+            const string asyncProgParam = "OAS_AsyncProg";
+            EnsureParameter(fxController, oneParam, AnimatorControllerParameterType.Float, 0, 1.0f);
+            EnsureParameter(fxController, outEnParam, AnimatorControllerParameterType.Float, 0, playModePreview ? 1.0f : 0.0f);
+            EnsureParameter(fxController, asyncProgParam, AnimatorControllerParameterType.Float, 0, playModePreview ? 1.0f : 0.0f);
+
+            for (int g = 0; g < 4; g++)
+            {
+                EnsureParameter(fxController, $"OAS_Gate_{g}", AnimatorControllerParameterType.Float, 0, 0.0f);
+                EnsureParameter(fxController, $"OAS_Hold_{g}", AnimatorControllerParameterType.Float, 0, playModePreview ? 1.0f : 0.0f);
+                EnsureParameter(fxController, $"OAS_Ready_{g}", AnimatorControllerParameterType.Float, 0, playModePreview ? 1.0f : 0.0f);
+            }
+            for (int m = 0; m < 8; m++)
+            {
+                float initMem = playModePreview ? (state.OscKeyLimbs[m] / 127.0f) : 0.0f;
+                EnsureParameter(fxController, $"OAS_Mem_{m}", AnimatorControllerParameterType.Float, 0, initMem);
+            }
+
+            // ---- FX Layer 1: OAS_AsyncDecoder (6 states, WD OFF, 0s crisp digital transitions) ----
+            var decSm = new AnimatorStateMachine { name = "OAS_AsyncDecoder" };
+            context.AssetSaver.SaveAsset(decSm);
+
+            var lockedClearState = decSm.AddState("LockedClear");
+            context.AssetSaver.SaveAsset(lockedClearState);
+            lockedClearState.writeDefaultValues = false;
+            lockedClearState.motion = CreateDecoderGateClip(context, "OAS_Dec_LockedClear", activeGroup: -1, holdAll: false, outEn: 0.0f);
+
+            var idleHoldState = decSm.AddState("IdleHold");
+            context.AssetSaver.SaveAsset(idleHoldState);
+            idleHoldState.writeDefaultValues = false;
+            idleHoldState.motion = CreateDecoderGateClip(context, "OAS_Dec_IdleHold", activeGroup: -1, holdAll: true, outEn: 1.0f);
+
+            var writeStates = new AnimatorState[4];
+            for (int g = 0; g < 4; g++)
+            {
+                var ws = decSm.AddState($"WriteG{g}");
+                context.AssetSaver.SaveAsset(ws);
+                ws.writeDefaultValues = false;
+                ws.motion = CreateDecoderGateClip(context, $"OAS_Dec_WriteG{g}", activeGroup: g, holdAll: true, outEn: 1.0f);
+                writeStates[g] = ws;
+            }
+
+            // CRITICAL: Play Mode preview starts in IdleHold so frame 0 doesn't wipe OAS_Mem_0..7;
+            // real upload builds ALWAYS start in LockedClear!
+            decSm.defaultState = playModePreview ? idleHoldState : lockedClearState;
+
+            // Transitions: LockedClear -> IdleHold (En && !WE)
+            var tLockToIdle = AddInstantTransition(context, lockedClearState, idleHoldState);
+            tLockToIdle.AddCondition(AnimatorConditionMode.If, 0f, pEn);
+            tLockToIdle.AddCondition(AnimatorConditionMode.IfNot, 0f, pWE);
+
+            // Transitions: IdleHold -> LockedClear (!En)
+            var tIdleToLock = AddInstantTransition(context, idleHoldState, lockedClearState);
+            tIdleToLock.AddCondition(AnimatorConditionMode.IfNot, 0f, pEn);
+
+            for (int g = 0; g < 4; g++)
+            {
+                bool bit0 = (g & 1) != 0;
+                bool bit1 = ((g >> 1) & 1) != 0;
+
+                // LockedClear -> WriteG{g}
+                var tLockToW = AddInstantTransition(context, lockedClearState, writeStates[g]);
+                tLockToW.AddCondition(AnimatorConditionMode.If, 0f, pEn);
+                tLockToW.AddCondition(AnimatorConditionMode.If, 0f, pWE);
+                tLockToW.AddCondition(bit0 ? AnimatorConditionMode.If : AnimatorConditionMode.IfNot, 0f, pG0);
+                tLockToW.AddCondition(bit1 ? AnimatorConditionMode.If : AnimatorConditionMode.IfNot, 0f, pG1);
+
+                // IdleHold -> WriteG{g}
+                var tIdleToW = AddInstantTransition(context, idleHoldState, writeStates[g]);
+                tIdleToW.AddCondition(AnimatorConditionMode.If, 0f, pEn);
+                tIdleToW.AddCondition(AnimatorConditionMode.If, 0f, pWE);
+                tIdleToW.AddCondition(bit0 ? AnimatorConditionMode.If : AnimatorConditionMode.IfNot, 0f, pG0);
+                tIdleToW.AddCondition(bit1 ? AnimatorConditionMode.If : AnimatorConditionMode.IfNot, 0f, pG1);
+
+                // WriteG{g} -> LockedClear (!En)
+                var tWToLock = AddInstantTransition(context, writeStates[g], lockedClearState);
+                tWToLock.AddCondition(AnimatorConditionMode.IfNot, 0f, pEn);
+
+                // WriteG{g} -> IdleHold (!WE)
+                var tWToIdleWe = AddInstantTransition(context, writeStates[g], idleHoldState);
+                tWToIdleWe.AddCondition(AnimatorConditionMode.IfNot, 0f, pWE);
+
+                // WriteG{g} -> IdleHold if G0 or G1 changes unexpectedly (out-of-order UDP guard)
+                var tWToIdleG0 = AddInstantTransition(context, writeStates[g], idleHoldState);
+                tWToIdleG0.AddCondition(bit0 ? AnimatorConditionMode.IfNot : AnimatorConditionMode.If, 0f, pG0);
+
+                var tWToIdleG1 = AddInstantTransition(context, writeStates[g], idleHoldState);
+                tWToIdleG1.AddCondition(bit1 ? AnimatorConditionMode.IfNot : AnimatorConditionMode.If, 0f, pG1);
+            }
+
+            fxController.AddLayer(new AnimatorControllerLayer
+            {
+                name = "OAS_AsyncDecoder",
+                defaultWeight = 1.0f,
+                stateMachine = decSm
+            });
+
+            // ---- FX Layer 2: OAS_AsyncLatch (1 state, WD ON, Direct BlendTree m_NormalizedBlendValues=false) ----
+            var latchTree = new BlendTree
+            {
+                name = "OAS_AsyncLatchTree",
+                blendType = BlendTreeType.Direct,
+                useAutomaticThresholds = false
+            };
+            context.AssetSaver.SaveAsset(latchTree);
+
+            var latchChildren = new List<ChildMotion>(36);
+
+            // 8x Memory Slots: Write (Gate_g * D0/D1) + Hold (Hold_g * Mem_m) + Material Out (OutEn * Mem_m * 127)
+            for (int m = 0; m < 8; m++)
+            {
+                int g = m / 2;
+                string dataParam = (m % 2 == 0) ? pD0 : pD1;
+                string gateParam = $"OAS_Gate_{g}";
+                string holdParam = $"OAS_Hold_{g}";
+                string memParam = $"OAS_Mem_{m}";
+
+                AnimationClip memZeroClip = CreateConstantAapClip(context, $"OAS_Mem{m}_0", memParam, 0.0f);
+                AnimationClip memOneClip = CreateConstantAapClip(context, $"OAS_Mem{m}_1", memParam, 1.0f);
+
+                var writeTree = CreateSimple1D(context, $"OAS_MemWrite_{m}", dataParam, memZeroClip, memOneClip);
+                var holdTree = CreateSimple1D(context, $"OAS_MemHold_{m}", memParam, memZeroClip, memOneClip);
+
+                latchChildren.Add(new ChildMotion { motion = writeTree, timeScale = 1.0f, directBlendParameter = gateParam });
+                latchChildren.Add(new ChildMotion { motion = holdTree, timeScale = 1.0f, directBlendParameter = holdParam });
+
+                string propName = MeshScramblePass.KeyPropertyName + m;
+                AnimationClip matZeroClip = CreateConstantPropertyClip($"OAS_AsyncMat{m}_0", avatarRoot, state.ProtectedRenderers, propName, 0.0f);
+                AnimationClip matMaxClip = CreateConstantPropertyClip($"OAS_AsyncMat{m}_127", avatarRoot, state.ProtectedRenderers, propName, 127.0f);
+                context.AssetSaver.SaveAsset(matZeroClip);
+                context.AssetSaver.SaveAsset(matMaxClip);
+
+                var matOutTree = CreateSimple1D(context, $"OAS_AsyncMatOut_{m}", memParam, matZeroClip, matMaxClip);
+                latchChildren.Add(new ChildMotion { motion = matOutTree, timeScale = 1.0f, directBlendParameter = outEnParam });
+            }
+
+            // 4x Ready Latches + Local Progress accumulation (0.25 per ready group -> 0 extra sync bits!)
+            AnimationClip progQuarterClip = useFallbackPresentation
+                ? CreateConstantAapClip(context, "OAS_AsyncProg_Quarter", asyncProgParam, 0.25f)
+                : null;
+
+            for (int g = 0; g < 4; g++)
+            {
+                string gateParam = $"OAS_Gate_{g}";
+                string holdParam = $"OAS_Hold_{g}";
+                string readyParam = $"OAS_Ready_{g}";
+
+                AnimationClip rZeroClip = CreateConstantAapClip(context, $"OAS_Ready{g}_0", readyParam, 0.0f);
+                AnimationClip rOneClip = CreateConstantAapClip(context, $"OAS_Ready{g}_1", readyParam, 1.0f);
+                var rHoldTree = CreateSimple1D(context, $"OAS_ReadyHold_{g}", readyParam, rZeroClip, rOneClip);
+
+                latchChildren.Add(new ChildMotion { motion = rOneClip, timeScale = 1.0f, directBlendParameter = gateParam });
+                latchChildren.Add(new ChildMotion { motion = rHoldTree, timeScale = 1.0f, directBlendParameter = holdParam });
+
+                if (useFallbackPresentation && progQuarterClip != null)
+                {
+                    latchChildren.Add(new ChildMotion { motion = progQuarterClip, timeScale = 1.0f, directBlendParameter = readyParam });
+                }
+            }
+
+            latchTree.children = latchChildren.ToArray();
+            SetDirectBlendTreeNormalized(latchTree, false);
+
+            var latchSm = new AnimatorStateMachine { name = "OAS_AsyncLatch" };
+            context.AssetSaver.SaveAsset(latchSm);
+            var latchState = latchSm.AddState("AsyncLatchPassThrough");
+            context.AssetSaver.SaveAsset(latchState);
+            latchState.motion = latchTree;
+            latchState.writeDefaultValues = true;
+            latchSm.defaultState = latchState;
+
+            fxController.AddLayer(new AnimatorControllerLayer
+            {
+                name = "OAS_AsyncLatch",
+                defaultWeight = 1.0f,
+                stateMachine = latchSm
+            });
+
+            if (useFallbackPresentation)
+            {
+                InjectAsyncFallbackPresentationLayer(context, avatarRoot, fxController, state, asyncProgParam, pEn, playModePreview);
+            }
+
+            AssignFxController(descriptor, fxController, fxIndex);
+        }
+
+        private static AnimatorStateTransition AddInstantTransition(
+            BuildContext context,
+            AnimatorState src,
+            AnimatorState dst)
+        {
+            var tr = src.AddTransition(dst);
+            context.AssetSaver.SaveAsset(tr);
+            tr.hasExitTime = false;
+            tr.duration = 0f;
+            tr.canTransitionToSelf = false;
+            return tr;
+        }
+
+        private static BlendTree CreateSimple1D(
+            BuildContext context,
+            string name,
+            string blendParam,
+            AnimationClip clip0,
+            AnimationClip clip1)
+        {
+            var bt = new BlendTree
+            {
+                name = name,
+                blendType = BlendTreeType.Simple1D,
+                blendParameter = blendParam,
+                useAutomaticThresholds = false
+            };
+            context.AssetSaver.SaveAsset(bt);
+            bt.children = new[]
+            {
+                new ChildMotion { motion = clip0, threshold = 0.0f, timeScale = 1.0f },
+                new ChildMotion { motion = clip1, threshold = 1.0f, timeScale = 1.0f }
+            };
+            return bt;
+        }
+
+        private static AnimationClip CreateConstantAapClip(
+            BuildContext context,
+            string clipName,
+            string animatorParamName,
+            float value)
+        {
+            var clip = new AnimationClip { name = clipName };
+            var curve = new AnimationCurve(new Keyframe(0f, value), new Keyframe(1f / 60f, value));
+            var binding = EditorCurveBinding.FloatCurve(string.Empty, typeof(Animator), animatorParamName);
+            AnimationUtility.SetEditorCurve(clip, binding, curve);
+            context.AssetSaver.SaveAsset(clip);
+            return clip;
+        }
+
+        private static AnimationClip CreateDecoderGateClip(
+            BuildContext context,
+            string clipName,
+            int activeGroup,
+            bool holdAll,
+            float outEn)
+        {
+            var clip = new AnimationClip { name = clipName };
+            for (int g = 0; g < 4; g++)
+            {
+                float gateVal = (g == activeGroup) ? 1.0f : 0.0f;
+                float holdVal = holdAll ? ((g == activeGroup) ? 0.0f : 1.0f) : 0.0f;
+                AnimationUtility.SetEditorCurve(
+                    clip,
+                    EditorCurveBinding.FloatCurve(string.Empty, typeof(Animator), $"OAS_Gate_{g}"),
+                    new AnimationCurve(new Keyframe(0f, gateVal), new Keyframe(1f / 60f, gateVal)));
+                AnimationUtility.SetEditorCurve(
+                    clip,
+                    EditorCurveBinding.FloatCurve(string.Empty, typeof(Animator), $"OAS_Hold_{g}"),
+                    new AnimationCurve(new Keyframe(0f, holdVal), new Keyframe(1f / 60f, holdVal)));
+            }
+            AnimationUtility.SetEditorCurve(
+                clip,
+                EditorCurveBinding.FloatCurve(string.Empty, typeof(Animator), "OAS_OutEn"),
+                new AnimationCurve(new Keyframe(0f, outEn), new Keyframe(1f / 60f, outEn)));
+            context.AssetSaver.SaveAsset(clip);
+            return clip;
+        }
+
         private static void EnsureBoolParameter(
             AnimatorController controller,
             string paramName,
@@ -237,6 +591,40 @@ namespace OpenAvatarShield.Editor
                 type = AnimatorControllerParameterType.Bool,
                 defaultBool = defaultBool
             });
+        }
+
+        private static Renderer ResolveOrCreateProgressBar(
+            BuildContext context,
+            GameObject avatarRoot,
+            ShieldBuildContext state,
+            bool playModePreview)
+        {
+            Renderer progRenderer = state.Options.customProgressBarRenderer;
+            if (progRenderer == null && state.Options.autoCreateProgressBar)
+            {
+                Shader barShader = Shader.Find("OpenAvatarShield/ProgressBar");
+                if (barShader != null)
+                {
+                    var barGo = new GameObject("OAS_UnlockProgressBar");
+                    barGo.transform.SetParent(avatarRoot.transform, false);
+                    barGo.transform.localPosition = state.Options.progressBarLocalOffset;
+                    barGo.transform.localScale = new Vector3(
+                        Mathf.Max(0.05f, state.Options.progressBarSize.x),
+                        Mathf.Max(0.01f, state.Options.progressBarSize.y),
+                        1.0f);
+                    var mf = barGo.AddComponent<MeshFilter>();
+                    mf.sharedMesh = Resources.GetBuiltinResource<Mesh>("Quad.fbx");
+                    var mr = barGo.AddComponent<MeshRenderer>();
+                    var barMat = new Material(barShader) { name = "OAS_ProgressBar_Mat" };
+                    barMat.SetFloat("_OasProgress", 0f);
+                    context.AssetSaver.SaveAsset(barMat);
+                    mr.sharedMaterial = barMat;
+                    barGo.SetActive(!playModePreview);
+                    progRenderer = mr;
+                    state.AutoCreatedProgressBarObject = barGo;
+                }
+            }
+            return progRenderer;
         }
 
         private static void BindFallbackRendererCurves(
@@ -303,32 +691,7 @@ namespace OpenAvatarShield.Editor
             bool playModePreview)
         {
             EnsureBoolParameter(fxController, unlockBoolParamName, playModePreview);
-
-            Renderer progRenderer = state.Options.customProgressBarRenderer;
-            if (progRenderer == null && state.Options.autoCreateProgressBar)
-            {
-                Shader barShader = Shader.Find("OpenAvatarShield/ProgressBar");
-                if (barShader != null)
-                {
-                    var barGo = new GameObject("OAS_UnlockProgressBar");
-                    barGo.transform.SetParent(avatarRoot.transform, false);
-                    barGo.transform.localPosition = state.Options.progressBarLocalOffset;
-                    barGo.transform.localScale = new Vector3(
-                        Mathf.Max(0.05f, state.Options.progressBarSize.x),
-                        Mathf.Max(0.01f, state.Options.progressBarSize.y),
-                        1.0f);
-                    var mf = barGo.AddComponent<MeshFilter>();
-                    mf.sharedMesh = Resources.GetBuiltinResource<Mesh>("Quad.fbx");
-                    var mr = barGo.AddComponent<MeshRenderer>();
-                    var barMat = new Material(barShader) { name = "OAS_ProgressBar_Mat" };
-                    barMat.SetFloat("_OasProgress", 0f);
-                    context.AssetSaver.SaveAsset(barMat);
-                    mr.sharedMaterial = barMat;
-                    barGo.SetActive(!playModePreview);
-                    progRenderer = mr;
-                    state.AutoCreatedProgressBarObject = barGo;
-                }
-            }
+            Renderer progRenderer = ResolveOrCreateProgressBar(context, avatarRoot, state, playModePreview);
 
             float dur = Mathf.Clamp(state.Options.progressBarDuration, 0.15f, 3.0f);
 
@@ -426,6 +789,84 @@ namespace OpenAvatarShield.Editor
             unlockedToLocked.duration = 0f;
             unlockedToLocked.canTransitionToSelf = false;
             unlockedToLocked.AddCondition(AnimatorConditionMode.IfNot, 0f, unlockBoolParamName);
+
+            fxController.AddLayer(new AnimatorControllerLayer
+            {
+                name = "OAS_FallbackPresentation",
+                defaultWeight = 1.0f,
+                stateMachine = sm
+            });
+        }
+
+        private static void InjectAsyncFallbackPresentationLayer(
+            BuildContext context,
+            GameObject avatarRoot,
+            AnimatorController fxController,
+            ShieldBuildContext state,
+            string localProgParamName,
+            string asyncEnableBoolParam,
+            bool playModePreview)
+        {
+            EnsureParameter(fxController, localProgParamName, AnimatorControllerParameterType.Float, 0, playModePreview ? 1.0f : 0.0f);
+            Renderer progRenderer = ResolveOrCreateProgressBar(context, avatarRoot, state, playModePreview);
+
+            var locked0Clip = new AnimationClip { name = "OAS_Fallback_Prog0" };
+            var locked1Clip = new AnimationClip { name = "OAS_Fallback_Prog1" };
+            var unlockedClip = new AnimationClip { name = "OAS_Fallback_Unlocked" };
+            context.AssetSaver.SaveAsset(locked0Clip);
+            context.AssetSaver.SaveAsset(locked1Clip);
+            context.AssetSaver.SaveAsset(unlockedClip);
+
+            var curveOn = new AnimationCurve(new Keyframe(0f, 1f), new Keyframe(1f / 60f, 1f));
+            var curveOff = new AnimationCurve(new Keyframe(0f, 0f), new Keyframe(1f / 60f, 0f));
+
+            foreach (var r in state.ProtectedRenderers)
+            {
+                if (r == null) continue;
+                string rel = AnimationUtility.CalculateTransformPath(r.transform, avatarRoot.transform);
+                var b = EditorCurveBinding.FloatCurve(rel, typeof(GameObject), "m_IsActive");
+                AnimationUtility.SetEditorCurve(locked0Clip, b, curveOff);
+                AnimationUtility.SetEditorCurve(locked1Clip, b, curveOff);
+                AnimationUtility.SetEditorCurve(unlockedClip, b, curveOn);
+            }
+
+            BindFallbackRendererCurves(locked0Clip, locked1Clip, unlockedClip, avatarRoot, state, 1f / 60f, playModePreview);
+
+            if (progRenderer != null && progRenderer.transform.IsChildOf(avatarRoot.transform))
+            {
+                string rel = AnimationUtility.CalculateTransformPath(progRenderer.transform, avatarRoot.transform);
+                var activeB = EditorCurveBinding.FloatCurve(rel, typeof(GameObject), "m_IsActive");
+                AnimationUtility.SetEditorCurve(locked0Clip, activeB, curveOn);
+                AnimationUtility.SetEditorCurve(locked1Clip, activeB, curveOn);
+                AnimationUtility.SetEditorCurve(unlockedClip, activeB, curveOff);
+
+                var progB = EditorCurveBinding.FloatCurve(rel, progRenderer.GetType(), "material._OasProgress");
+                AnimationUtility.SetEditorCurve(locked0Clip, progB, curveOff);
+                AnimationUtility.SetEditorCurve(locked1Clip, progB, curveOn);
+                AnimationUtility.SetEditorCurve(unlockedClip, progB, curveOn);
+            }
+
+            var progTree = CreateSimple1D(context, "OAS_Progress1D", localProgParamName, locked0Clip, locked1Clip);
+
+            var sm = new AnimatorStateMachine { name = "OAS_FallbackPresentation" };
+            context.AssetSaver.SaveAsset(sm);
+            var lockedState = sm.AddState("LockedOrLoading");
+            context.AssetSaver.SaveAsset(lockedState);
+            lockedState.motion = progTree;
+            lockedState.writeDefaultValues = false;
+
+            var unlockedState = sm.AddState("Unlocked");
+            context.AssetSaver.SaveAsset(unlockedState);
+            unlockedState.motion = unlockedClip;
+            unlockedState.writeDefaultValues = false;
+            sm.defaultState = lockedState;
+
+            var toUnlocked = AddInstantTransition(context, lockedState, unlockedState);
+            toUnlocked.AddCondition(AnimatorConditionMode.Greater, 0.98f, localProgParamName);
+            toUnlocked.AddCondition(AnimatorConditionMode.If, 0f, asyncEnableBoolParam);
+
+            var toLocked = AddInstantTransition(context, unlockedState, lockedState);
+            toLocked.AddCondition(AnimatorConditionMode.IfNot, 0f, asyncEnableBoolParam);
 
             fxController.AddLayer(new AnimatorControllerLayer
             {

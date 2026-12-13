@@ -54,6 +54,7 @@ namespace OpenAvatarShield.Editor
                         bindBlueprintSalt = src.bindBlueprintSalt,
                         autoEmptyShellPreUpload = src.autoEmptyShellPreUpload,
                         overrideBlueprintId = src.overrideBlueprintId,
+                        syncProtocolMode = src.syncProtocolMode,
                         oscParamPrefix = src.oscParamPrefix,
                         vaultFilePath = src.vaultFilePath,
                         allowPlayModeLocalUnlock = src.allowPlayModeLocalUnlock,
@@ -186,7 +187,14 @@ namespace OpenAvatarShield.Editor
                     int syncBits = 0;
                     if (state.Options.injectFxLayer && state.ProtectedRenderers.Count > 0)
                     {
-                        syncBits = state.Options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? 65 : 64;
+                        if (state.Options.syncProtocolMode == OscSyncProtocolMode.Async20Tdm)
+                        {
+                            syncBits = 20;
+                        }
+                        else
+                        {
+                            syncBits = state.Options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? 65 : 64;
+                        }
                     }
 
                     string memeSummary = state.Options.enableMemeNameObfuscation
@@ -256,6 +264,7 @@ namespace OpenAvatarShield.Editor
                     "[OpenAvatarShield] 本地密钥库口令为空！请先在 Inspector 的「本地密钥库口令」密码框输入口令后再上传/构建。");
             }
 
+            string syncMode = state.Options.syncProtocolMode == OscSyncProtocolMode.Async20Tdm ? "async20" : "sync64";
             string vaultPath = VaultCrypto.ResolveSafeVaultPath(state.Options.vaultFilePath);
             VaultCrypto.SaveOrUpdateVaultEntry(
                 vaultPath,
@@ -263,6 +272,7 @@ namespace OpenAvatarShield.Editor
                 state.EffectiveBlueprintId,
                 rawLimbs,
                 state.ResolvedOscParamPrefix,
+                syncMode: syncMode,
                 avtrSalted: useAvtrSalt);
 
             state.VaultSavedPath = vaultPath;

@@ -21,9 +21,8 @@
 ## 三步快速上手
 
 ### 第一步：通过 ALCOM / VCC 添加存储库安装并设口令
-1. **添加 VPM 存储库**（任选一种方式）：
-   - **一键添加**：点击 [**一键添加到 ALCOM / VCC**]([vcc://vpm/addRepo?url=https://marcohuanxing.github.io/OAS-Open_Avatar_Shield/index.json](https://marcohuanxing.github.io/OAS-Open_Avatar_Shield/))
-   - **手动添加**：打开 **ALCOM** 或 **VRChat Creator Companion (VCC)**，进入 `Settings -> Packages -> Add Repository`（ALCOM 为「设置 → 存储库 → 添加存储库」），粘贴下方地址并确认：
+1. **添加 VPM 存储库**
+   打开 **ALCOM** 或 **VRChat Creator Companion (VCC)**，进入 `Settings -> Packages -> Add Repository`（ALCOM 为「设置 → 存储库 → 添加存储库」），粘贴下方地址并确认：
      ```text
      https://marcohuanxing.github.io/OAS-Open_Avatar_Shield/index.json
      ```

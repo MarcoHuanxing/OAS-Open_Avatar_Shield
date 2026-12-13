@@ -111,28 +111,31 @@ inline void OasOscDecryptVertexWithParams(
     float saltHiF,
     float ampScale)
 {
-    // oasMeta = float4(nonce0_24bit, amp, nonce1_24bit, active)
+    // oasMeta = float4(nonce0_24bit, ampCoeff, nonce1_24bit, active)
     if (oasMeta.w < 0.5 || oasMeta.y <= 1e-6 || ampScale <= 1e-6)
     {
         return;
     }
 
     float nLenSq = dot(normalOS, normalOS);
-    if (nLenSq < 1e-10)
+    if (nLenSq < 1e-12)
     {
         return;
     }
 
-    float3 N = normalOS * rsqrt(nLenSq);
+    float nLen = sqrt(nLenSq);
+    float3 N = normalOS / nLen;
     float3 tProj = tangentOS.xyz - N * dot(tangentOS.xyz, N);
     float tLenSq = dot(tProj, tProj);
-    if (tLenSq < 1e-10)
+    if (tLenSq < 1e-12)
     {
         return;
     }
 
-    float3 T = tProj * rsqrt(tLenSq);
-    float3 B = cross(N, T) * (tangentOS.w < 0.0 ? -1.0 : 1.0);
+    float tLen = sqrt(tLenSq);
+    float3 T = tProj / tLen;
+    float bLen = sqrt(nLen * tLen);
+    float3 vB = cross(N, T) * ((tangentOS.w < 0.0 ? -1.0 : 1.0) * bLen);
 
     uint k0, k1, k2, k3;
     OasExpandOscKey(key0, key1, key2, key3, key4, key5, key6, key7, saltLoF, saltHiF, k0, k1, k2, k3);
@@ -148,7 +151,7 @@ inline void OasOscDecryptVertexWithParams(
 
     float3 raw = float3((float)u0, (float)u1, (float)u2) * (2.0 / 2097151.0) - 1.0;
     float3 delta = raw * (oasMeta.y * ampScale);
-    positionOS -= (delta.x * N + delta.y * T + delta.z * B);
+    positionOS -= (delta.x * normalOS + delta.y * tangentOS.xyz + delta.z * vB);
 }
 
 inline float2 OasOscDecryptMainUv(

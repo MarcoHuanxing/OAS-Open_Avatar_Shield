@@ -57,7 +57,8 @@ flowchart LR
 - **LBS 多骨骼关节 90° 弯曲误差解析限幅**：对权重最大值 $w_{\max} < 0.9995$ 的过渡关节顶点，自动施加振幅上限 $\text{amp} \le \frac{\epsilon_{\max}}{5 (1 - w_{\max})}$（默认 $\epsilon_{\max} = 1\text{ mm}$），并跳过含 BlendShape 法线/切线增量的顶点，保证大幅动作绝不裂面。
 - **绑定姿态骨骼缩放自适应补偿**：构建期对每根骨骼计算线性矩阵 $M_b = (\text{bone.localToWorldMatrix} \cdot \text{bindpose}_b)_{3\times 3}$，对每个顶点加权合成 $A_i = \sum_k w_{ik} M_{b_k}$：
   - 若 $\det(A_i) \le 10^{-6}$（零缩放或负缩放镜像骨骼），安全跳过该顶点。
-  - 在蒙皮后空间构造正交切线基 $(N_i, T_i, B_i)$，并通过 $A_i^{-1}$ 反向预补偿写入网格顶点，保证任意等比缩放（`0.01x` ~ `100x`）还原误差 $< 10^{-6}\text{ m}$；对非等比缩放骨骼按 $\|N_{\text{dir}} - N_{\text{invT}}\|$ 施加各向异性误差上限。
+  - 构造与 Unity 蒙皮输出尺度协变的切线基底 $(\mathbf{n}_0, \mathbf{t}_0, A_i^{-1} \mathbf{v}_B)$（$\|\mathbf{v}_B\| = \sqrt{\ell_N \ell_T}$），保证任意等比缩放（`0.01x` ~ `100x`）还原误差 $< 10^{-6}\text{ m}$；对非等比缩放骨骼按 $\|N_{\text{dir}} - N_{\text{invT}}\|$ 施加各向异性误差上限。
+- **尺度协变蒙皮基底（第一人称 HeadChop 与动态骨骼缩放免疫）**：Unity 内置 `SkinnedMeshRenderer` 蒙皮直接用混合骨骼矩阵 $S_i$ 变换位置、法线与切线且不重归一化。`OasOscDecryptVertexWithParams` 直接利用未归一化的 `normalOS`、`tangentOS.xyz` 及按 $\sqrt{\ell_N \ell_T}$ 缩放的 `vB` 进行还原，使 VRChat 第一人称 HeadChop（`Head` 骨骼缩放到 `0.0001`/`0` 及 `Head+Neck` 权重过渡区）、游戏内 Avatar Scaling 与 Animator 骨骼缩放开关下的加密偏移严格精确抵消为零。
 - **多材质子网格守卫**：对同一渲染器内混用未适配着色器的子网格，自动跳过未适配槽位顶点（标记 `oasMeta.w = 0`），保证不会出现未解密子网格。
 
 ---

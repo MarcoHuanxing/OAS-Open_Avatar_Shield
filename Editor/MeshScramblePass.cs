@@ -456,11 +456,8 @@ namespace OpenAvatarShield.Editor
                     continue;
                 }
 
-                Vector3 N;
-                Vector3 T;
-                Vector3 B;
-                bool useSkinInv = false;
-                Matrix4x4 invA = Matrix4x4.identity;
+                Vector3 bMesh;
+                float bLen;
 
                 if (boneLin != null && TryComputeVertexSkinMatrix(boneWeights[i], boneLin, out Matrix4x4 skinA))
                 {
@@ -473,19 +470,21 @@ namespace OpenAvatarShield.Editor
                         continue;
                     }
 
-                    invA = skinA.inverse;
+                    Matrix4x4 invA = skinA.inverse;
                     Matrix4x4 invTransA = invA.transpose;
 
                     Vector3 nDirect = skinA.MultiplyVector(rawN);
                     Vector3 nInvT = invTransA.MultiplyVector(rawN);
-                    if (nDirect.sqrMagnitude < 1e-10f || nInvT.sqrMagnitude < 1e-10f)
+                    float nDirectLenSq = nDirect.sqrMagnitude;
+                    if (nDirectLenSq < 1e-10f || nInvT.sqrMagnitude < 1e-10f)
                     {
                         uvMeta.Add(Vector4.zero);
                         uvSplitSecond.Add(Vector2.zero);
                         continue;
                     }
 
-                    N = nDirect.normalized;
+                    float nLen = Mathf.Sqrt(nDirectLenSq);
+                    Vector3 N = nDirect / nLen;
                     Vector3 nItNorm = nInvT.normalized;
                     float normAnisoErr = (N - nItNorm).magnitude;
                     if (normAnisoErr > 1e-4f)
@@ -503,37 +502,64 @@ namespace OpenAvatarShield.Editor
                     Vector3 tDirect = skinA.MultiplyVector(tRawXyz);
                     Vector3 tProj = tDirect - N * Vector3.Dot(tDirect, N);
                     float tLenSq = tProj.sqrMagnitude;
-                    if (tLenSq < 1e-10f)
+                    if (tLenSq < 1e-10f || tLenSq < 1e-6f * tDirect.sqrMagnitude)
                     {
                         uvMeta.Add(Vector4.zero);
                         uvSplitSecond.Add(Vector2.zero);
                         continue;
                     }
 
-                    T = tProj / Mathf.Sqrt(tLenSq);
-                    B = Vector3.Cross(N, T) * handedness;
-                    useSkinInv = true;
-                }
-                else
-                {
-                    N = rawN / Mathf.Sqrt(nLenSq);
-                    Vector3 tProj = tRawXyz - N * Vector3.Dot(tRawXyz, N);
-                    float tLenSq = tProj.sqrMagnitude;
-                    if (tLenSq < 1e-10f)
+                    float tLen = Mathf.Sqrt(tLenSq);
+                    Vector3 T = tProj / tLen;
+                    bLen = Mathf.Sqrt(nLen * tLen);
+                    if (bLen < 1e-4f)
                     {
                         uvMeta.Add(Vector4.zero);
                         uvSplitSecond.Add(Vector2.zero);
                         continue;
                     }
-                    T = tProj / Mathf.Sqrt(tLenSq);
-                    B = Vector3.Cross(N, T) * handedness;
+
+                    Vector3 vB = Vector3.Cross(N, T) * (handedness * bLen);
+                    bMesh = invA.MultiplyVector(vB);
+                }
+                else
+                {
+                    float nLen = Mathf.Sqrt(nLenSq);
+                    Vector3 N = rawN / nLen;
+                    Vector3 tProj = tRawXyz - N * Vector3.Dot(tRawXyz, N);
+                    float tLenSq = tProj.sqrMagnitude;
+                    if (tLenSq < 1e-10f || tLenSq < 1e-6f * tRawXyz.sqrMagnitude)
+                    {
+                        uvMeta.Add(Vector4.zero);
+                        uvSplitSecond.Add(Vector2.zero);
+                        continue;
+                    }
+
+                    float tLen = Mathf.Sqrt(tLenSq);
+                    Vector3 T = tProj / tLen;
+                    bLen = Mathf.Sqrt(nLen * tLen);
+                    if (bLen < 1e-4f)
+                    {
+                        uvMeta.Add(Vector4.zero);
+                        uvSplitSecond.Add(Vector2.zero);
+                        continue;
+                    }
+
+                    bMesh = Vector3.Cross(N, T) * (handedness * bLen);
+                }
+
+                float ampCoeff = amp / bLen;
+                if (ampCoeff <= 1e-6f)
+                {
+                    uvMeta.Add(Vector4.zero);
+                    uvSplitSecond.Add(Vector2.zero);
+                    continue;
                 }
 
                 Vector3 raw = XteaCipher.ComputeTbnDisplacement(
                     nonce0, nonce1, state.XteaK0, state.XteaK1, state.XteaK2, state.XteaK3);
-                Vector3 delta = raw * amp;
-                Vector3 tbnOffset = N * delta.x + T * delta.y + B * delta.z;
-                Vector3 meshOffset = useSkinInv ? invA.MultiplyVector(tbnOffset) : tbnOffset;
+                Vector3 delta = raw * ampCoeff;
+                Vector3 meshOffset = rawN * delta.x + tRawXyz * delta.y + bMesh * delta.z;
 
                 vertices[i] += meshOffset;
                 float offMag = meshOffset.magnitude;
@@ -542,7 +568,7 @@ namespace OpenAvatarShield.Editor
                     maxMeshDisplacement = offMag;
                 }
 
-                uvMeta.Add(new Vector4(nonce0, amp, nonce1, 1.0f));
+                uvMeta.Add(new Vector4(nonce0, ampCoeff, nonce1, 1.0f));
                 uvSplitSecond.Add(new Vector2(nonce1, 1.0f));
                 displacedCount++;
             }

@@ -682,10 +682,10 @@ class OscCompanionDaemon:
                 return False
 
             self.locked_by_friend_guard = False
+            self.is_unlocked = True
             self.send_limbs(prefix, limbs)
             self.send_unlock(prefix, True)
 
-            self.is_unlocked = True
             self._log(
                 f"[OAS-OSC] Verified '{blueprint_id}' -> sent /avatar/parameters/{prefix}0..7 = {limbs} + Unlock=True (1-bit Bool).",
                 "ok",

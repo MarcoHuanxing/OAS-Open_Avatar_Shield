@@ -1,3 +1,4 @@
+##请暂时不要使用，有些bug还没修复
 # OpenAvatarShield (`v1.0.0`)
 
 **一款简单、轻量、不改原模型的 VRChat 模型防盗保护插件（MIT 开源，支持 NDMF + lilToon）。**

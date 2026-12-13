@@ -49,6 +49,8 @@ namespace OpenAvatarShield.Editor
                         progressBarLocalOffset = src.progressBarLocalOffset,
                         progressBarSize = src.progressBarSize,
                         bindBlueprintId = src.bindBlueprintId,
+                        bindBlueprintSalt = src.bindBlueprintSalt,
+                        autoEmptyShellPreUpload = src.autoEmptyShellPreUpload,
                         overrideBlueprintId = src.overrideBlueprintId,
                         oscParamPrefix = src.oscParamPrefix,
                         vaultFilePath = src.vaultFilePath,
@@ -131,7 +133,22 @@ namespace OpenAvatarShield.Editor
                     state.IsPlayMode = Application.isPlaying && !BuildPipeline.isBuildingPlayer;
                     state.EffectiveBlueprintId = ResolveBlueprintId(ctx.AvatarRootObject, state.Options);
 
-                    InitializeOscDualSymmetric(state);
+                    // 2-Step Empty-Shell Pre-Upload: on real uploads of a brand-new avatar with no official avtr_ ID,
+                    // upload a tiny empty shell first so VRChat assigns avtr_ without ever uploading unsalted real assets.
+                    if (!state.IsPlayMode &&
+                        state.Options.bindBlueprintId &&
+                        state.Options.bindBlueprintSalt &&
+                        state.Options.autoEmptyShellPreUpload &&
+                        !XteaCipher.IsOfficialBlueprintId(state.EffectiveBlueprintId))
+                    {
+                        state.IsEmptyShellPreUpload = true;
+                        state.Enabled = false;
+                        BlueprintPreRegisterHelper.MarkEmptyShellPreUploadStarted(StableRootName(ctx.AvatarRootObject));
+                        UnityEngine.Object.DestroyImmediate(config);
+                        return;
+                    }
+
+                    InitializeEncryptionContext(state);
 
                     state.Enabled = true;
                     UnityEngine.Object.DestroyImmediate(config);
@@ -145,7 +162,8 @@ namespace OpenAvatarShield.Editor
                 .AfterPlugin("com.github.meshia")
                 .AfterPlugin("jp.lilxyzw.ndmf-mesh-simplifier")
                 .AfterPlugin("com.d4rkpl4y3r.avatar-optimizer")
-                .Run(MeshScramblePass.Instance)
+                .Run(EmptyShellPreUploadPass.Instance)
+                .Then.Run(MeshScramblePass.Instance)
                 .Then.Run(MaterialPatchPass.Instance)
                 .Then.Run(TextureScramblePass.Instance)
                 .Then.Run(AnimatorKeyPass.Instance)
@@ -183,14 +201,24 @@ namespace OpenAvatarShield.Editor
             ErrorReport.ReportException(e);
         }
 
-        private static void InitializeOscDualSymmetric(ShieldBuildContext state)
+        private static void InitializeEncryptionContext(ShieldBuildContext state)
         {
-            byte[] limbs = XteaCipher.GenerateRandomKey56();
-            var (saltLo, saltHi) = XteaCipher.GeneratePublicSalts24();
-            var (kLo, kHi) = XteaCipher.PackLimbs(limbs);
+            byte[] rawLimbs = XteaCipher.GenerateRandomKey56();
+            bool useAvtrSalt = state.Options.bindBlueprintSalt;
+            byte[] effectiveLimbs = useAvtrSalt
+                ? XteaCipher.DeriveBlueprintSaltedLimbs(rawLimbs, state.EffectiveBlueprintId)
+                : rawLimbs;
+
+            var (randSaltLo, randSaltHi) = XteaCipher.GeneratePublicSalts24();
+            var (saltLo, saltHi) = useAvtrSalt
+                ? XteaCipher.MixBlueprintIntoPublicSalts24(randSaltLo, randSaltHi, state.EffectiveBlueprintId)
+                : (randSaltLo, randSaltHi);
+
+            var (kLo, kHi) = XteaCipher.PackLimbs(effectiveLimbs);
             var (k0, k1, k2, k3) = XteaCipher.ExpandKey128(kLo, kHi, saltLo, saltHi);
 
-            state.OscKeyLimbs = limbs;
+            state.VaultRawKeyLimbs = rawLimbs;
+            state.OscKeyLimbs = effectiveLimbs;
             state.OscSaltLo = saltLo;
             state.OscSaltHi = saltHi;
             state.XteaK0 = k0;
@@ -226,8 +254,9 @@ namespace OpenAvatarShield.Editor
                 vaultPath,
                 passphrase,
                 state.EffectiveBlueprintId,
-                limbs,
-                state.ResolvedOscParamPrefix);
+                rawLimbs,
+                state.ResolvedOscParamPrefix,
+                avtrSalted: useAvtrSalt);
 
             state.VaultSavedPath = vaultPath;
         }

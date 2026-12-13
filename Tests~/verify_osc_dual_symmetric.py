@@ -240,16 +240,27 @@ def test_outer_vault_crypto() -> None:
     with tempfile.TemporaryDirectory() as td:
         vp = Path(td) / "mixed.oas.json"
         osc.save_vault_entry(vp, "old-passphrase", "avtr_old_entry", [1, 2, 3, 4, 5, 6, 7, 8], "OAS_OLD_", iterations=1000)
-        osc.save_vault_entry(vp, passphrase, bp, limbs, prefix, iterations=1000)
+        osc.save_vault_entry(vp, passphrase, bp, limbs, prefix, iterations=1000, avtr_salted=True)
         loaded, failed = osc.load_decrypted_vault_detailed(vp, passphrase)
         assert bp in loaded and "avtr_old_entry" not in loaded
+        assert loaded[bp]["avtr_salted"] is True
         assert failed == ["avtr_old_entry"]
+
+    # avtr_ HMAC-SHA256 salting: reusing same raw_limbs across different avtr_ IDs produces unrelated 56-bit keys
+    bp_a = "avtr_11111111-2222-3333-4444-555555555555"
+    bp_b = "avtr_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    eff_a = osc.derive_blueprint_salted_limbs(limbs, bp_a)
+    eff_b = osc.derive_blueprint_salted_limbs(limbs, bp_b)
+    assert len(eff_a) == 8 and all(0 <= x <= 127 for x in eff_a) and any(eff_a)
+    assert eff_a == osc.derive_blueprint_salted_limbs(limbs, f"  {bp_a}  ")
+    assert eff_a != limbs and eff_a != eff_b
 
     # VaultCrypto.cs must use pure C# PBKDF2-HMAC-SHA256 without Rfc2898DeriveBytes
     vc_text = (REPO_ROOT / "Editor/VaultCrypto.cs").read_text(encoding="utf-8")
     assert "Pbkdf2HmacSha256" in vc_text and "new Rfc2898DeriveBytes" not in vc_text
+    assert "avtr_salted" in vc_text
 
-    print("[PASS] Test 1 (Outer Symmetric Vault): PBKDF2-HMAC-SHA256 encrypt/decrypt & mixed-passphrase OK")
+    print("[PASS] Test 1 (Outer Symmetric Vault + avtr_ HMAC-SHA256 Salting): encrypt/decrypt, mixed-passphrase & cross-avatar isolation OK")
 
 
 # ---------------------------------------------------------------------------
@@ -263,8 +274,9 @@ def test_udp_osc_loopback() -> None:
 
     with tempfile.TemporaryDirectory() as td:
         vpath = Path(td) / "vault.oas.json"
-        osc.save_vault_entry(vpath, "test-pass", auth_bp, secret_limbs, prefix, iterations=1000)
+        osc.save_vault_entry(vpath, "test-pass", auth_bp, secret_limbs, prefix, iterations=1000, avtr_salted=True)
         keys = osc.load_decrypted_vault(vpath, "test-pass")
+    expected_wire_limbs = osc.derive_blueprint_salted_limbs(secret_limbs, auth_bp)
 
     # Mock VRChat UDP 9000 receiver on ephemeral port
     vrc_rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -305,7 +317,8 @@ def test_udp_osc_loopback() -> None:
             limb = int(math.floor(material_float + 0.5))
             recovered_limbs.append(limb)
 
-        assert recovered_limbs == secret_limbs, f"Limb mismatch: {recovered_limbs} != {secret_limbs}"
+        assert recovered_limbs == expected_wire_limbs, f"Limb mismatch: {recovered_limbs} != {expected_wire_limbs}"
+        assert recovered_limbs != secret_limbs, "avtr_salted wire limbs must differ from raw vault limbs"
 
         # 2B. Unauthorized /avatar/change -> automatically locks old prefix (all 0.0) and sends NO key
         vrc_tx.sendto(osc.encode_osc_message("/avatar/change", stolen_bp), ("127.0.0.1", companion_listen_port))

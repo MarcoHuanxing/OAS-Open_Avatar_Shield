@@ -53,6 +53,12 @@ namespace OpenAvatarShield.Runtime
         [Tooltip("Bind build-time vault index to PipelineManager.blueprintId.")]
         public bool bindBlueprintId = true;
 
+        [Tooltip("Cryptographically mix the official avtr_ blueprintId into 56-bit key derivation (HMAC-SHA256), 48-bit public salt, and per-mesh vertex nonces to prevent cross-avatar key reuse leaks.")]
+        public bool bindBlueprintSalt = true;
+
+        [Tooltip("During real uploads when PipelineManager.blueprintId has no official avtr_ ID yet, automatically turn the 1st upload into a tiny empty placeholder shell so VRChat assigns an avtr_ ID without uploading real assets.")]
+        public bool autoEmptyShellPreUpload = true;
+
         [Tooltip("Optional fallback or explicit blueprint ID override used if PipelineManager.blueprintId is empty.")]
         public string overrideBlueprintId = "";
 

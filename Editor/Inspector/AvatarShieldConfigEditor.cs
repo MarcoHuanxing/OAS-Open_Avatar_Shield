@@ -73,15 +73,34 @@ namespace OpenAvatarShield.Editor.Inspector
             int syncBits = config.options.injectFxLayer
                 ? (config.options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? 72 : 64)
                 : 0;
+            bool hasOfficialAvtr = XteaCipher.IsOfficialBlueprintId(bpId);
+            string avtrSaltText = !config.options.bindBlueprintSalt
+                ? "关闭"
+                : (hasOfficialAvtr ? $"已绑定 ({bpId})" : "待空包预上传获取官方 avtr_ ID");
             string statusText =
                 $"加密方案: 56-bit OSC XTEA（密钥仅存本地密钥库，绝不写进 .vrca）\n" +
                 $"未解锁形态: {(config.options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? "替代模型 + 浮动进度条" : "崩碎网格态")}\n" +
-                $"蓝图 ID (进游戏由 /avatar/change 实时校验): {bpId}\n" +
+                $"蓝图 ID / avtr_ 加盐: {avtrSaltText}\n" +
                 $"同步参数开销: {syncBits} / 256 bits | 贴图加密: {(config.options.encryptMainTextures ? "已开启" : "关闭")} | UV0/材质混淆: {(config.options.encryptMeshUv0 || config.options.obfuscateMaterialParams ? "已开启" : "关闭")} | 棍木混淆: {(config.options.enableMemeNameObfuscation ? "已开启" : "关闭")}\n" +
                 $"显存开销: 0 CRT · 0 LUT 贴图 (0 KB 额外显存)\n" +
                 $"兼容渲染器: {compatibleCount} / {totalRenderers}";
 
             EditorGUILayout.HelpBox(statusText, compatibleCount > 0 ? MessageType.Info : MessageType.Warning);
+
+            if (config.options.bindBlueprintId && config.options.bindBlueprintSalt && !hasOfficialAvtr)
+            {
+                EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+                EditorGUILayout.HelpBox(
+                    "新模型尚未分配官方 avtr_ 蓝图 ID：\n" +
+                    "开启「新模型空包预上传」后，第 1 次在 VRChat SDK 点 Build & Publish 会自动上传极小空壳占位包（绝不泄露真实模型）以获取官方 avtr_ ID；\n" +
+                    "上传完成并自动填入 PipelineManager.blueprintId 后，再点第 2 次 Build & Publish 即可使用 avtr_ 加盐加密上传完整模型。",
+                    MessageType.Warning);
+                if (GUILayout.Button("打开 VRChat SDK 面板（先空包预上传获取 avtr_ ID）"))
+                {
+                    BlueprintPreRegisterHelper.OpenVrcSdkControlPanel();
+                }
+                EditorGUILayout.EndVertical();
+            }
 
             // ---- lilToon One-Click Helper ----
             if (LilToonAdapter.IsLilToonInstalled())
@@ -346,6 +365,13 @@ namespace OpenAvatarShield.Editor.Inspector
             {
                 EditorGUI.indentLevel++;
                 DrawProp(opt, "bindBlueprintId", "绑定蓝图 ID", "读取 PipelineManager.blueprintId 作为密钥库索引。");
+                DrawProp(opt, "bindBlueprintSalt", "将 avtr_ 蓝图 ID 纳入加盐派生（推荐）", "通过 HMAC-SHA256 与公共盐/网格盐绑定官方 avtr_ ID，防止密钥复用导致跨模型泄露。");
+                if (config.options.bindBlueprintSalt)
+                {
+                    EditorGUI.indentLevel++;
+                    DrawProp(opt, "autoEmptyShellPreUpload", "新模型首次上传自动走空壳占位包", "未检测到官方 avtr_ ID 时，首次 Build & Publish 自动打包极小空壳包向 VRChat 申请 avtr_ ID，绝不上传真实模型资产。");
+                    EditorGUI.indentLevel--;
+                }
                 DrawProp(opt, "overrideBlueprintId", "手动指定蓝图 ID（可选）", "留空则自动读取 PipelineManager；尚未上传过的新模型可临时填测试 ID。");
                 DrawProp(opt, "injectFxLayer", "自动注入 FX 控制层与同步参数", "保持开启即可，否则着色器无法在运行时收到解锁密钥。");
                 DrawProp(opt, "randomizeParameterNames", "参数名附加随机哈希后缀", "默认关闭以保持稳定参数名 OAS_K_0..7；开启后每次重传都会改参数名，进游戏须点 Action Menu → Options → OSC → Reset Config。");

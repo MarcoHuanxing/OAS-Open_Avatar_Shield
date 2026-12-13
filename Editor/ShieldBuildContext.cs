@@ -12,11 +12,13 @@ namespace OpenAvatarShield.Editor
     internal sealed class ShieldBuildContext
     {
         public bool Enabled { get; set; }
+        public bool IsEmptyShellPreUpload { get; set; }
         public bool IsPlayMode { get; set; }
         public ShieldOptions Options { get; set; }
         public string EffectiveBlueprintId { get; set; }
 
-        public byte[] OscKeyLimbs { get; set; }       // 8 x 7-bit limbs [0..127] — NEVER serialized into .vrca!
+        public byte[] VaultRawKeyLimbs { get; set; }  // Unsalted 56-bit base key saved ONLY in external vault
+        public byte[] OscKeyLimbs { get; set; }       // Effective 56-bit limbs (avtr_-salted when bindBlueprintSalt=true) — NEVER serialized into .vrca!
         public uint OscSaltLo { get; set; }           // Public 24-bit salt
         public uint OscSaltHi { get; set; }           // Public 24-bit salt
         public uint XteaK0 { get; set; }

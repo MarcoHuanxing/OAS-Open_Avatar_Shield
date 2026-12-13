@@ -1,87 +1,63 @@
 # OpenAvatarShield (`v1.0.0`)
 
-**零 CRT、零 LUT 贴图、非破坏式、MIT 开源的 VRChat NDMF 密钥本地隔离 + OSC 实时解锁框架。**
+**一款简单、轻量、不改原模型的 VRChat 模型防盗保护插件（MIT 开源，支持 NDMF + lilToon）。**
 
-核心特性：
-- **56-bit XTEA-64/128 密钥本地隔离 + OSC 实时解锁**：`.vrca` 内不存任何解锁密钥（0 CRT、0 LUT 贴图、FX 1 层 1 状态 Direct BlendTree 透传）。
-- **绑定姿态骨骼缩放自适应补偿**：构建期自动读取每根骨骼的 `bone.localToWorldMatrix * bindpose`，对等比/非等比缩放骨骼精确预补偿，并安全跳过退化/镜像骨骼与未适配子网格，防止局部炸刺。
-- **`lilToon` 零手改自动附带组件 + 0-CRT 贴图/UV0/材质防回退**：一键生成 10 种原版 `lilToon` `.lilcontainer` 变体，支持 `16×16` Feistel 分块贴图加密、`_OasMainTex` 槽位隔离（原版 `_MainTex` 仅留 16×16 占位噪点）、64 倍数 DXT5 压缩、UV0 顶点域可逆加密，以及自动跳过动画属性的静态 `_Color` / `_MainTex_ST` 可逆混淆，防止直接倒回原版 `lilToon` 还原贴图。
-- **棍木全量整活混淆（可选）**：支持混淆非白名单 BlendShape、非骨骼物体、Animator 动画层/状态机/状态/混合树、局部非同步参数及全部克隆资产名（严格保留 148 个 MMD 表情键、Viseme/眨眼、Body、骨骼/PhysBone/AvatarMask 及 `proxy_*` 占位动画）。
-- **现代化 Windows OSC 桌面助手（`Companion/启动OSC助手.bat`）**：采用 `customtkinter` 现代暗色圆角侧边栏桌面界面（无依赖环境自动回退至现代化本地 Web 仪表盘），一键解锁本地加密密钥库 `vault.oas.json`、一键解锁/上锁、实时进度条，以及基于 VRChat REST API `isFriend` + `output_log_*.txt` 的 **「仅好友可见」守卫**。
-- **未解密双展示形态**：支持默认的 **崩碎网格态（`ShatteredMesh`）**，或切换为 **替代模型（默认 VRC 机器人）+ 浮动程序化解密进度条（`FallbackAndProgressBar`）**。
+不用懂复杂的着色器代码，也不需要占用几十 MB 显存，就能给你的 VRChat 模型加上「离线解包打不开、倒回原版 lilToon 抠不出贴图、进游戏自动解锁」的保护。
 
 ---
 
-## 架构对比
+## 它能帮你做什么？
 
-| 维度 | 传统重型 CRT 方案 | **OpenAvatarShield v1.0.0 (`OSC XTEA`)** |
-| --- | --- | --- |
-| **密钥存放位置** | 离线内嵌于 `.vrca` | **仅存佩戴者本地认证加密密钥库（绝不入包）** |
-| **离线防盗强度** | 客户端白盒混淆 | **$2^{56}$ 密码学隔离（无密钥离线不可解）** |
-| **运行时蓝图校验** | 不支持 | **支持（OSC `9001` `/avatar/change` 实时校验）** |
-| **CRT / LUT 显存** | ~42 MB（12 张轮询 CRT） | **0 KB（0 CRT，0 LUT 贴图）** |
-| **同步参数预算** | 48 / 256 bits | **64 / 256 bits（8 Synced Floats → 56-bit 密钥）** |
-| **FX / Action 状态机** | 319 Action + 289 Driver | **1 FX 层 / 1 状态 / 0 转移 / 0 Driver** |
-| **渲染器侵入性** | 掏空 Body + 6 粒子假身 | **保留原生 `SkinnedMeshRenderer` 与 BlendShape** |
+- **防离线解包偷模型**：解锁密钥只保存在你自己电脑的加密文件里，**绝不写进上传的 `.vrca` 文件**。别人就算离线拿到模型包，看到的也只是一团炸开的刺猬（或一个默认机器人）。
+- **每个模型独立 `avtr_` 加盐**：把 VRChat 官方分配的 `avtr_` 蓝图 ID 一起混入加密盐值。新模型首次上传时会自动发一个极小空壳包拿到官方 `avtr_` ID，第二次上传再正式加密，避免密钥复用导致连带泄露。
+- **原版 `lilToon` 零手改适配 + 防倒回抠贴图**：平时照常做原版 `lilToon` 材质，构建时插件在内存中自动无损替换；可选开启 **贴图分块加密 + 槽位隔离 + UV 加密 + 材质参数混淆**，就算有人强行把材质切回原版 `lilToon`，也只能看到一张 16×16 占位噪点图。
+- **极低性能开销**：**0 张 CRT、0 张 LUT 贴图、0 KB 额外显存**，不破坏原版骨骼、表情和 MMD 舞蹈。
+- **可选「仅好友可见」守卫**：Windows 桌面助手可监听房间进出日志，陌生人进房自动上锁（炸刺或切回机器人），好友房自动解锁。
+- **可选「棍木」整活混淆**：把模型里非必要的物体名、动画层名、状态名、表情键名、网格和材质名全部替换成「棍木棍木...」，同时自动保留 MMD、口型（Viseme）、眨眼和骨骼不出错。
 
 ---
 
-## 密钥本地隔离 + OSC 实时解锁数据流
+## 三步快速上手
 
-```mermaid
-flowchart LR
-    subgraph PC["佩戴者本地电脑 (绝不进入 .vrca)"]
-        V["vault.oas.json\n本地密钥库加密: PBKDF2-HMAC-SHA256\n+ HMAC-SHA256-CTR + Encrypt-then-MAC"] --> APP["Companion/oas_osc_ui.py\n监听 UDP 9001 /avatar/change"]
-    end
+### 第一步：在 Unity 里装插件并设口令
+1. 确认工程已安装 **NDMF (>= 1.6.0)** 和 **VRCSDK3 Avatars**。
+2. 在 Unity 菜单打开 `Window -> Package Manager`，点击左上角 `+ -> Add package from disk...`，选择本仓库里的 [package.json](package.json)。
+3. 选中你的 Avatar 根节点，点击 `Add Component`，添加 **`OpenAvatarShield/Avatar Shield Config`**。
+4. 在 Inspector 的 **「本地密钥库口令」** 密码框里输入一个你自己记住的密码（只存在本机，不会写进场景或上传包）。
+5. 如果模型用了原版 **`lilToon`**，点一下 Inspector 上方的 **「生成 / 刷新 lilToon 附带着色器」**，看到 Console 提示 `编译错误=0, 缺属性=0` 即可。
 
-    VRC9001["VRChat OSC (UDP 9001)\n实时广播当前 blueprintId"] --> APP
-    APP -->|"蓝图校验通过 -> 发送 8x Float\n/avatar/parameters/OAS_K_0..7"| VRC9000["VRChat OSC (UDP 9000)"]
+### 第二步：上传模型（新模型自动两步拿到 `avtr_` 加盐）
+- **如果是已经上传过的老模型**（`PipelineManager` 里已经有 `avtr_xxxx`）：直接点 VRChat SDK 的 **`Build & Publish`** 上传即可，密钥会自动加密写入 `OpenAvatarShieldVault/vault.oas.json`。
+- **如果是从未上传过的新模型**（`PipelineManager` 里还没有 `avtr_` ID）：
+  1. 第一次点 **`Build & Publish`**：插件会自动打包一个**不含任何真实模型资产的极小空壳占位包**上传，向 VRChat 申请正式 `avtr_` ID；
+  2. 上传完成弹窗提示拿到 `avtr_` ID 后，**再点一次 `Build & Publish`**：插件会自动用这个 `avtr_` ID 加盐，加密上传你的完整模型。
 
-    subgraph AVATAR[".vrca 模型端 (不含任何密钥)"]
-        VRC9000 --> FX["FX 极简透传层\n1 层 / 1 状态 (WD ON) / 0 转移 / 0 Driver\nDirect BlendTree (8x Simple1D) -> _OasKey0..7"]
-        FX --> VS["OpenAvatarShieldOsc.hlsl + Tex.hlsl (SM 4.0)\n16 轮 XTEA-64/128 顶点/UV0/材质还原\n+ 16x16 Feistel 0-CRT 贴图还原"]
-    end
-```
-
----
-
-## 快速使用指南
-
-### 1. Unity 端配置（NDMF >= 1.6.0 + VRCSDK3 Avatars）
-1. 在 Unity Package Manager 中通过 `Add package from disk...` 选择本仓库 [package.json](package.json)。
-2. 在 Avatar 根节点挂载 `OpenAvatarShield/Avatar Shield Config`。
-3. 在 Inspector 密码框输入本地密钥库口令（仅存入本机 `EditorPrefs`，绝不写入场景或 `.vrca`）。
-4. **着色器零手改接入（支持 `lilToon` 自动无损附带）**：
-   - 若模型使用原版 **`lilToon`**，保持默认勾选 `autoAdaptLilToon = true` 并点一下 Inspector 中的 **「生成 / 刷新 lilToon 附带着色器」**，NDMF 会在构建时自动无损适配 10 种常用 `lilToon` 变体（并支持 0-CRT 贴图加密、槽位隔离、UV0 加密与材质参数混淆）；
-   - 若使用非 `lilToon` 材质，可切换为内置 **`OpenAvatarShield/Toon (OSC XTEA)`**（支持 `_OasDebugMode` 诊断视图）或按 [接入指南](Shaders/Templates/lilToon_Integration_Guide.md) 一行接入。
-5. **Play Mode 本地预览**：勾选 **「允许 Play Mode 本地预览解锁」** 后按 Play 即可直接预览解锁后的平滑模型（正式上传 VRChat 时强制锁定为 0，绝不泄露密钥）。
-6. 正常上传 Avatar：NDMF 会自动生成随机 56-bit 密钥并加密写入本地 `OpenAvatarShieldVault/vault.oas.json`。
-
-### 2. 运行 Windows OSC 本地密钥解锁助手（VRChat 开启 OSC）
-- **Windows 推荐（双击启动现代化桌面 GUI）**：直接双击 `Companion\启动OSC助手.bat`（首次运行自动安装轻量化 `customtkinter` 现代 UI 库，离线则自动打开现代化本地 Web 应用界面），或手动运行：
-  ```powershell
-  pip install -r Companion\requirements.txt
-  python Companion\oas_osc_ui.py
-  ```
-- **命令行/无桌面环境**：`python3 Companion/oas_osc_ui.py --ui web`（现代化本地 Web 仪表盘）或 `python3 Companion/oas_osc_companion.py --vault OpenAvatarShieldVault/vault.oas.json`。
-- 切换至已授权模型时自动通过 `/avatar/change` 校验蓝图 ID、推进进度条并解锁；可在「好友守卫」页导入 VRChat Friends API JSON 或维护本地白名单开启自动上锁。
+### 第三步：打开 Windows OSC 助手，进游戏自动解锁
+1. 在 VRChat 游戏内打开圆盘菜单开启 **OSC**（`Options -> OSC -> Enabled`）。
+2. 在电脑上运行 OSC 解锁助手（任选其一）：
+   - **直接运行**：双击 [`Companion/启动OSC助手.bat`](Companion/%E5%90%AF%E5%8A%A8OSC%E5%8A%A9%E6%89%8B.bat)（首次运行会自动安装轻量化现代界面库，离线会自动打开本地现代网页窗口）。
+   - **打包成独立 `.exe`（推荐发给自己/常驻桌面）**：双击 [`Companion/打包为EXE.bat`](Companion/%E6%89%93%E5%8C%85%E4%B8%BAEXE.bat)，几秒钟后就会生成单文件 [`Companion/dist/OpenAvatarShield_OSC.exe`](Companion/build_exe.py)，以后直接双击 `.exe` 即可，不再依赖命令行窗口（也可通过仓库 GitHub Actions 直接下载自动构建好的 `.exe`）。
+3. 在助手里选择 `vault.oas.json`、输入第一步设置的口令并点击 **「解锁密钥库」**，然后点击 **「启动 OSC 服务」**。进游戏切到对应模型时，助手会自动校验蓝图 ID 并解锁！
 
 ---
 
-## 自动化验证测试
+## 常见问题（FAQ）
 
-```bash
-python3 Tests~/verify_osc_dual_symmetric.py   # 密钥库加密 + UDP OSC + XTEA/LBS/骨骼缩放补偿 + 静态校验
-python3 Tests~/verify_liltoon_adapter.py      # lilToon 无损附带适配 + UV3/UV4 + 贴图/UV0/材质宏校验
-python3 Tests~/verify_features.py             # Feistel 贴图 + UV0/材质防回退 + 棍木混淆 + isFriend + UI/API 校验
-```
+- **Q：我在 Unity 里按 Play 测试，为什么模型还是炸开的？**
+  - A：为了防止忘记锁死，默认在 Play Mode 也展示未解锁状态。如果想在 Unity 里直接预览解锁后的平滑效果，在 Inspector 勾选 **「允许 Play Mode 本地预览解锁」** 再按 Play 即可（正式上传 VRChat 时强制锁定为 0，绝不会把密钥打进包里）。
+- **Q：我在公共房不想让陌生人看到模型怎么办？**
+  - A：可以直接在桌面助手里点 **「一键上锁」**，或者在 **「好友守卫」** 页面导入好友列表并开启「仅好友可见自动上锁」。
+- **Q：同步参数占多少位？会不会超 256 bits？**
+  - A：默认同步直传模式占 **64 / 256 bits**（瞬时解锁）；如果你的模型饰品特别多、参数预算紧张，可以切到 `feat/async-20bit-sync` 分支体验 **20 / 256 bits 异步时分复用模式**（省下 44 bits）。
 
 ---
 
-## 坦诚的安全边界声明
+## 进阶技术文档（开发者 / 架构细节）
 
-- **离线 `.vrca` 窃取**：因 56-bit 密钥从未进入 `.vrca` 文件，离线获取 `.vrca` 无法静态还原网格、贴图、UV0 与被混淆的材质参数。
-- **在线同房边界**：当你开启 OSC 解锁并身处 VRChat 房间时，VRChat 网络层必须将同步参数分发给同房间客户端以完成正常渲染；建议在陌生公共房点击「一键上锁」保持锁定，仅在好友/私密房解锁，并可随时重新上传自动轮换密钥。
+如果你想了解底层密码学设计、骨骼缩放补偿数学、0-CRT 贴图与材质防回退原理、lilToon `.lilcontainer` 钩子机制与安全边界，请阅读 `docs/` 目录：
+
+- [系统架构与密码学原理 (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)
+- [lilToon 自动附带与自定义着色器接入 (`docs/LILTOON_AND_SHADERS.md`)](docs/LILTOON_AND_SHADERS.md)
 
 ---
 

@@ -42,6 +42,82 @@ namespace OpenAvatarShield.Editor
         }
 
         /// <summary>
+        /// Returns true when blueprintId is an official VRChat avatar ID (avtr_...).
+        /// </summary>
+        public static bool IsOfficialBlueprintId(string blueprintId)
+        {
+            if (string.IsNullOrWhiteSpace(blueprintId))
+            {
+                return false;
+            }
+            string trimmed = blueprintId.Trim();
+            return trimmed.StartsWith("avtr_", StringComparison.OrdinalIgnoreCase) && trimmed.Length >= 12;
+        }
+
+        /// <summary>
+        /// Cryptographically binds the 56-bit key limbs to the official avtr_ blueprintId via
+        /// HMAC-SHA256(key=rawLimbs[0..7], msg="OAS_AVTR_SALT_V1|" + blueprintId).
+        /// Prevents key reuse across different avatars from causing cross-avatar leakage.
+        /// Bit-exact with derive_blueprint_salted_limbs() in Companion/oas_osc_companion.py.
+        /// </summary>
+        public static byte[] DeriveBlueprintSaltedLimbs(byte[] rawLimbs, string blueprintId)
+        {
+            if (rawLimbs == null || rawLimbs.Length != 8)
+            {
+                throw new ArgumentException("rawLimbs must contain exactly 8 7-bit values.");
+            }
+
+            var keyBytes = new byte[8];
+            for (int i = 0; i < 8; i++)
+            {
+                keyBytes[i] = (byte)(rawLimbs[i] & 0x7F);
+            }
+
+            string bp = (blueprintId ?? string.Empty).Trim();
+            byte[] msgBytes = Encoding.UTF8.GetBytes("OAS_AVTR_SALT_V1|" + bp);
+            byte[] digest;
+            using (var hmac = new HMACSHA256(keyBytes))
+            {
+                digest = hmac.ComputeHash(msgBytes);
+            }
+
+            var derived = new byte[8];
+            bool anyNonZero = false;
+            for (int i = 0; i < 8; i++)
+            {
+                derived[i] = (byte)(digest[i] & 0x7F);
+                if (derived[i] != 0)
+                {
+                    anyNonZero = true;
+                }
+            }
+            if (!anyNonZero)
+            {
+                derived[0] = 1;
+            }
+            return derived;
+        }
+
+        /// <summary>
+        /// Mixes a SHA-256 digest of blueprintId into the two 24-bit public salts.
+        /// </summary>
+        public static (uint saltLo, uint saltHi) MixBlueprintIntoPublicSalts24(
+            uint randSaltLo,
+            uint randSaltHi,
+            string blueprintId)
+        {
+            string bp = (blueprintId ?? string.Empty).Trim();
+            byte[] hash;
+            using (var sha = SHA256.Create())
+            {
+                hash = sha.ComputeHash(Encoding.UTF8.GetBytes("OAS_BP_PUB_SALT_V1|" + bp));
+            }
+            uint bpLo = (uint)(hash[0] | (hash[1] << 8) | (hash[2] << 16)) & 0xFFFFFFu;
+            uint bpHi = (uint)(hash[3] | (hash[4] << 8) | (hash[5] << 16)) & 0xFFFFFFu;
+            return ((randSaltLo ^ bpLo) & 0xFFFFFFu, (randSaltHi ^ bpHi) & 0xFFFFFFu);
+        }
+
+        /// <summary>
         /// Generate two cryptographically random 24-bit public salts [0..0xFFFFFF] (exact in IEEE-754 float32).
         /// </summary>
         public static (uint saltLo, uint saltHi) GeneratePublicSalts24()

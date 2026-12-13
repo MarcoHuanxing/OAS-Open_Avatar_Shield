@@ -156,13 +156,27 @@ def _compute_entry_mac(
     return hmac.new(mac_key, aad + salt + nonce + ciphertext, hashlib.sha256).digest()
 
 
+def derive_blueprint_salted_limbs(raw_limbs: list[int], blueprint_id: str) -> list[int]:
+    """Bit-exact Python mirror of XteaCipher.DeriveBlueprintSaltedLimbs (HMAC-SHA256)."""
+    if len(raw_limbs) != 8:
+        raise ValueError("raw_limbs must contain exactly 8 7-bit integers.")
+    key_bytes = bytes(int(x) & 0x7F for x in raw_limbs)
+    msg_bytes = f"OAS_AVTR_SALT_V1|{blueprint_id.strip()}".encode("utf-8")
+    digest = hmac.new(key_bytes, msg_bytes, hashlib.sha256).digest()
+    derived = [digest[i] & 0x7F for i in range(8)]
+    if not any(derived):
+        derived[0] = 1
+    return derived
+
+
 def encrypt_vault_entry(
     passphrase: str,
     blueprint_id: str,
     limbs: list[int],
     param_prefix: str = "OAS_K_",
     iterations: int = PBKDF2_ITERATIONS,
-) -> dict[str, str]:
+    avtr_salted: bool = False,
+) -> dict[str, Any]:
     if len(limbs) != 8 or any(not (0 <= x <= 127) for x in limbs):
         raise ValueError("limbs must be 8 integers in [0..127]")
     bp = blueprint_id.strip()
@@ -171,14 +185,14 @@ def encrypt_vault_entry(
     nonce = secrets.token_bytes(16)
     enc_key, mac_key = _derive_master_key(passphrase, salt, iterations)
 
-    plaintext = json.dumps(
-        {"blueprint_id": bp, "limbs": list(limbs), "param_prefix": prefix},
-        separators=(",", ":"),
-    ).encode("utf-8")
+    payload_obj: dict[str, Any] = {"blueprint_id": bp, "limbs": list(limbs), "param_prefix": prefix}
+    if avtr_salted:
+        payload_obj["avtr_salted"] = True
+    plaintext = json.dumps(payload_obj, separators=(",", ":")).encode("utf-8")
     ciphertext = _hmac_sha256_ctr_xor(enc_key, nonce, plaintext)
     mac = _compute_entry_mac(mac_key, bp, prefix, salt, nonce, ciphertext)
 
-    return {
+    res: dict[str, Any] = {
         "salt_b64": base64.b64encode(salt).decode("ascii"),
         "nonce_b64": base64.b64encode(nonce).decode("ascii"),
         "ciphertext_b64": base64.b64encode(ciphertext).decode("ascii"),
@@ -186,6 +200,9 @@ def encrypt_vault_entry(
         "param_prefix": prefix,
         "updated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    if avtr_salted:
+        res["avtr_salted"] = True
+    return res
 
 
 def decrypt_vault_entry(
@@ -213,6 +230,7 @@ def decrypt_vault_entry(
     limbs = obj.get("limbs")
     if not isinstance(limbs, list) or len(limbs) != 8 or any(not (0 <= int(x) <= 127) for x in limbs):
         raise ValueError("Decrypted 56-bit key limbs are malformed.")
+    obj["avtr_salted"] = bool(obj.get("avtr_salted", entry.get("avtr_salted", False)))
     return obj
 
 
@@ -260,6 +278,7 @@ def save_vault_entry(
     limbs: list[int],
     param_prefix: str = "OAS_K_",
     iterations: int = PBKDF2_ITERATIONS,
+    avtr_salted: bool = False,
 ) -> Path:
     path = Path(str(vault_path).strip().strip('"').strip("'"))
     if path.is_file():
@@ -267,7 +286,7 @@ def save_vault_entry(
     else:
         doc = {"version": 1, "cipher": CIPHER_SUITE_ID, "iterations": iterations, "entries": {}}
     doc.setdefault("entries", {})[blueprint_id.strip()] = encrypt_vault_entry(
-        passphrase, blueprint_id, limbs, param_prefix, iterations=iterations
+        passphrase, blueprint_id, limbs, param_prefix, iterations=iterations, avtr_salted=avtr_salted
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -588,6 +607,7 @@ class OscCompanionDaemon:
 
         self.active_blueprint: str | None = None
         self.active_prefix: str | None = None
+        self.active_avtr_salted: bool = False
         self.is_unlocked: bool = False
         self.current_progress: float = 0.0
         self.locked_by_friend_guard: bool = False
@@ -619,6 +639,13 @@ class OscCompanionDaemon:
         pkt = encode_osc_message(addr, clamped)
         self._send_sock.sendto(pkt, (self.send_host, self.send_port))
 
+    @staticmethod
+    def _resolve_wire_limbs(entry: dict[str, Any], blueprint_id: str) -> list[int]:
+        raw_limbs = [int(x) for x in entry["limbs"]]
+        if entry.get("avtr_salted"):
+            return derive_blueprint_salted_limbs(raw_limbs, blueprint_id)
+        return raw_limbs
+
     def unlock_blueprint(self, blueprint_id: str, *, bypass_friend_guard: bool = False) -> bool:
         with self._lock:
             entry = self.keys_by_blueprint.get(blueprint_id)
@@ -626,6 +653,7 @@ class OscCompanionDaemon:
                 prev_prefix = self.active_prefix if self.is_unlocked else None
                 self.active_blueprint = blueprint_id
                 self.active_prefix = None
+                self.active_avtr_salted = False
                 self.is_unlocked = False
                 self.locked_by_friend_guard = False
                 if prev_prefix:
@@ -635,9 +663,10 @@ class OscCompanionDaemon:
                 return False
 
             prefix = str(entry["param_prefix"])
-            limbs = [int(x) for x in entry["limbs"]]
+            limbs = self._resolve_wire_limbs(entry, blueprint_id)
             self.active_blueprint = blueprint_id
             self.active_prefix = prefix
+            self.active_avtr_salted = bool(entry.get("avtr_salted", False))
 
             if (
                 not bypass_friend_guard
@@ -756,7 +785,7 @@ class OscCompanionDaemon:
                 if self.is_unlocked and self.active_blueprint and self.active_prefix:
                     entry = self.keys_by_blueprint.get(self.active_blueprint)
                     if entry is not None:
-                        self.send_limbs(self.active_prefix, [int(x) for x in entry["limbs"]])
+                        self.send_limbs(self.active_prefix, self._resolve_wire_limbs(entry, self.active_blueprint))
                         self.send_progress(self.active_prefix, 1.0)
 
 
@@ -777,6 +806,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--lock", type=str, default=None, metavar="BLUEPRINT_ID", help="Send lock (0.0) once for blueprintId and exit")
     p.add_argument("--create-demo-entry", type=str, default=None, metavar="BLUEPRINT_ID", help="Create a random 56-bit demo vault entry")
     p.add_argument("--param-prefix", type=str, default="OAS_K_", help="Parameter prefix for --create-demo-entry")
+    p.add_argument("--avtr-salted", action="store_true", help="Bind demo entry key derivation to blueprintId via HMAC-SHA256")
     return p
 
 
@@ -790,7 +820,7 @@ def main(argv: list[str] | None = None) -> int:
         limbs = [secrets.randbelow(128) for _ in range(8)]
         if not any(limbs):
             limbs[0] = 1
-        out = save_vault_entry(args.vault, passphrase, args.create_demo_entry, limbs, args.param_prefix)
+        out = save_vault_entry(args.vault, passphrase, args.create_demo_entry, limbs, args.param_prefix, avtr_salted=args.avtr_salted)
         print(f"Saved encrypted 56-bit entry for '{args.create_demo_entry}' to {out}")
         return 0
 

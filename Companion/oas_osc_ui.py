@@ -26,10 +26,29 @@ from pathlib import Path
 from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else SCRIPT_DIR
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import oas_osc_companion as osc  # noqa: E402
+
+
+def resolve_default_vault_path() -> str:
+    """Locate OpenAvatarShieldVault/vault.oas.json cleanly both from source and PyInstaller EXE."""
+    candidates = [
+        Path.cwd() / "OpenAvatarShieldVault" / "vault.oas.json",
+        APP_DIR / "OpenAvatarShieldVault" / "vault.oas.json",
+        APP_DIR.parent / "OpenAvatarShieldVault" / "vault.oas.json",
+        APP_DIR.parent.parent / "OpenAvatarShieldVault" / "vault.oas.json",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return str(APP_DIR / "OpenAvatarShieldVault" / "vault.oas.json")
+
+
+def resolve_default_friends_path(vault_path: str) -> str:
+    return str(Path(vault_path).resolve().parent / "friends.oas.json")
 
 
 # ---------------------------------------------------------------------------
@@ -68,13 +87,23 @@ class CompanionController:
         blueprint_id: str,
         param_prefix: str = "OAS_K_",
         iterations: int = osc.PBKDF2_ITERATIONS,
+        avtr_salted: bool = False,
     ) -> dict[str, Any]:
         limbs = [secrets.randbelow(128) for _ in range(8)]
         if not any(limbs):
             limbs[0] = 1
-        out = osc.save_vault_entry(vault_path, passphrase, blueprint_id, limbs, param_prefix, iterations=iterations)
+        out = osc.save_vault_entry(
+            vault_path, passphrase, blueprint_id, limbs, param_prefix,
+            iterations=iterations, avtr_salted=avtr_salted,
+        )
         self.vault_path = str(out)
-        return {"ok": True, "vault_path": str(out), "blueprint_id": blueprint_id, "param_prefix": param_prefix}
+        return {
+            "ok": True,
+            "vault_path": str(out),
+            "blueprint_id": blueprint_id,
+            "param_prefix": param_prefix,
+            "avtr_salted": avtr_salted,
+        }
 
     def unlock_vault(self, vault_path: str, passphrase: str) -> dict[str, Any]:
         clean_path = str(vault_path).strip().strip('"').strip("'")
@@ -178,6 +207,7 @@ class CompanionController:
                 "refresh_interval": self.refresh_interval,
                 "active_blueprint": d.active_blueprint if d else None,
                 "active_prefix": d.active_prefix if d else None,
+                "active_avtr_salted": d.active_avtr_salted if d else False,
                 "is_unlocked": d.is_unlocked if d else False,
                 "progress": d.current_progress if d else 0.0,
                 "locked_by_friend_guard": d.locked_by_friend_guard if d else False,
@@ -619,7 +649,8 @@ def run_ctk_gui(controller: CompanionController) -> None:
 
         prog_val = max(0.0, min(1.0, float(st["progress"])))
         prog_bar.set(prog_val)
-        prog_lbl.configure(text=f"解密进度: {prog_val * 100.0:.0f}% | 当前蓝图: {st['active_blueprint'] or '-'}")
+        salt_tag = " · avtr_加盐" if st.get("active_avtr_salted") else ""
+        prog_lbl.configure(text=f"解密进度: {prog_val * 100.0:.0f}%{salt_tag} | 当前蓝图: {st['active_blueprint'] or '-'}")
 
         players = st["room_players"]
         sig = [(p["display_name"], p.get("user_id", ""), p["is_friend"], p.get("joined_utc", "")) for p in players]
@@ -1157,7 +1188,8 @@ async function refresh(){
   document.getElementById('mState').textContent = s.is_unlocked ? '已解锁' : (s.locked_by_friend_guard ? '好友守卫上锁' : '已锁定');
   document.getElementById('mBp').textContent = s.blueprints.length;
   document.getElementById('mFriend').textContent = s.friends.count;
-  document.getElementById('progText').textContent = '解密进度: ' + pct + '% | 当前蓝图: ' + (s.active_blueprint || '-');
+  const saltTag = s.active_avtr_salted ? ' · avtr_加盐' : '';
+  document.getElementById('progText').textContent = '解密进度: ' + pct + '%' + saltTag + ' | 当前蓝图: ' + (s.active_blueprint || '-');
   document.getElementById('bar').style.width = pct + '%';
   document.getElementById('fo').checked = s.friend_only_auto_lock;
   const sel = document.getElementById('bpSel');
@@ -1223,6 +1255,7 @@ def create_web_server(controller: CompanionController, host: str = "127.0.0.1", 
                         body["blueprint_id"],
                         body.get("param_prefix", "OAS_K_"),
                         iterations=int(body.get("iterations", osc.PBKDF2_ITERATIONS)),
+                        avtr_salted=bool(body.get("avtr_salted", False)),
                     )
                 elif self.path == "/api/vault/unlock":
                     res = controller.unlock_vault(body.get("vault_path", controller.vault_path), body["passphrase"])
@@ -1294,9 +1327,12 @@ def _open_web_app_window(url: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    default_vault = resolve_default_vault_path()
+    default_friends = resolve_default_friends_path(default_vault)
+
     p = argparse.ArgumentParser(prog="oas_osc_ui", description="OpenAvatarShield 1.0 OSC Local Key Unlock UI")
-    p.add_argument("--vault", type=str, default="OpenAvatarShieldVault/vault.oas.json")
-    p.add_argument("--friends", type=str, default="OpenAvatarShieldVault/friends.oas.json")
+    p.add_argument("--vault", type=str, default=default_vault)
+    p.add_argument("--friends", type=str, default=default_friends)
     p.add_argument("--listen-port", type=int, default=9001)
     p.add_argument("--send-port", type=int, default=9000)
     p.add_argument("--ui", choices=("auto", "ctk", "web", "tk"), default="auto", help="UI backend (default: auto)")

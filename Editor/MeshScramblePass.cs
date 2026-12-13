@@ -66,11 +66,12 @@ namespace OpenAvatarShield.Editor
                 }
 
                 Mesh origMesh = smr.sharedMesh;
+                string bpSaltPrefix = options.bindBlueprintSalt ? (state.EffectiveBlueprintId + "|") : string.Empty;
                 Mesh cloned = ScrambleMesh(
                     origMesh,
                     renderer: smr,
                     isSkinned: true,
-                    meshKey: smr.name + "|" + origMesh.name,
+                    meshKey: bpSaltPrefix + smr.name + "|" + origMesh.name,
                     state: state,
                     uvChannel: uvChannel,
                     out int displacedCount);
@@ -118,11 +119,12 @@ namespace OpenAvatarShield.Editor
                     }
 
                     Mesh origMesh = mf.sharedMesh;
+                    string bpSaltPrefix = options.bindBlueprintSalt ? (state.EffectiveBlueprintId + "|") : string.Empty;
                     Mesh cloned = ScrambleMesh(
                         origMesh,
                         renderer: mr,
                         isSkinned: false,
-                        meshKey: mr.name + "|" + origMesh.name,
+                        meshKey: bpSaltPrefix + mr.name + "|" + origMesh.name,
                         state: state,
                         uvChannel: uvChannel,
                         out int displacedCount);

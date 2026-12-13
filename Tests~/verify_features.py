@@ -469,6 +469,25 @@ def test_terminology_and_modern_ui() -> None:
     ui_txt = (REPO_ROOT / "Companion/oas_osc_ui.py").read_text(encoding="utf-8")
     assert "def run_ctk_gui(" in ui_txt
     assert "--ui" in ui_txt
+    assert "resolve_default_vault_path" in ui_txt and "frozen" in ui_txt
+
+    # Verify Windows batch scripts use strict CRLF line endings (no bare LF)
+    for bat_rel in ("Companion/启动OSC助手.bat", "Companion/打包为EXE.bat"):
+        raw_bytes = (REPO_ROOT / bat_rel).read_bytes()
+        assert b"\r\n" in raw_bytes, f"{bat_rel} must use CRLF line endings"
+        assert b"\n" not in raw_bytes.replace(b"\r\n", b""), f"{bat_rel} contains bare LF bytes"
+
+    # Verify EXE packaging kit, GitHub Actions workflow, avtr_ empty-shell pre-upload & docs/
+    py_compile.compile(str(REPO_ROOT / "Companion/build_exe.py"), doraise=True)
+    wf_txt = (REPO_ROOT / ".github/workflows/build-companion-exe.yml").read_text(encoding="utf-8")
+    assert "windows-latest" in wf_txt and "OpenAvatarShield_OSC.exe" in wf_txt
+
+    xc_txt = (REPO_ROOT / "Editor/XteaCipher.cs").read_text(encoding="utf-8")
+    assert "DeriveBlueprintSaltedLimbs" in xc_txt and "MixBlueprintIntoPublicSalts24" in xc_txt and "IsOfficialBlueprintId" in xc_txt
+    assert (REPO_ROOT / "Editor/EmptyShellPreUploadPass.cs").is_file()
+    assert (REPO_ROOT / "Editor/BlueprintPreRegisterHelper.cs").is_file()
+    assert (REPO_ROOT / "docs/ARCHITECTURE.md").is_file()
+    assert (REPO_ROOT / "docs/LILTOON_AND_SHADERS.md").is_file()
 
     # Verify GET / serves modern SPA dashboard HTML
     with tempfile.TemporaryDirectory() as td:

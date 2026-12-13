@@ -25,6 +25,7 @@ namespace OpenAvatarShield.Editor
             public string CiphertextB64;
             public string MacB64;
             public string ParamPrefix;
+            public bool AvtrSalted;
             public string UpdatedUtc;
         }
 
@@ -80,7 +81,8 @@ namespace OpenAvatarShield.Editor
             string passphrase,
             string blueprintId,
             byte[] limbs,
-            string paramPrefix)
+            string paramPrefix,
+            bool avtrSalted = false)
         {
             if (string.IsNullOrEmpty(passphrase))
             {
@@ -110,7 +112,7 @@ namespace OpenAvatarShield.Editor
             Buffer.BlockCopy(masterKey, 0, encKey, 0, 32);
             Buffer.BlockCopy(masterKey, 32, macKey, 0, 32);
 
-            string plaintextJson = BuildPlaintextJson(bp, limbs, prefix);
+            string plaintextJson = BuildPlaintextJson(bp, limbs, prefix, avtrSalted);
             byte[] plaintextBytes = Encoding.UTF8.GetBytes(plaintextJson);
             byte[] ciphertext = HmacSha256CtrXor(encKey, nonce, plaintextBytes);
             byte[] mac = ComputeEntryMac(macKey, bp, prefix, salt, nonce, ciphertext);
@@ -123,6 +125,7 @@ namespace OpenAvatarShield.Editor
                 CiphertextB64 = Convert.ToBase64String(ciphertext),
                 MacB64 = Convert.ToBase64String(mac),
                 ParamPrefix = prefix,
+                AvtrSalted = avtrSalted,
                 UpdatedUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
             };
 
@@ -359,9 +362,9 @@ namespace OpenAvatarShield.Editor
             }
         }
 
-        private static string BuildPlaintextJson(string blueprintId, byte[] limbs, string paramPrefix)
+        private static string BuildPlaintextJson(string blueprintId, byte[] limbs, string paramPrefix, bool avtrSalted)
         {
-            var sb = new StringBuilder(128);
+            var sb = new StringBuilder(160);
             sb.Append("{\"blueprint_id\":\"").Append(EscapeJson(blueprintId));
             sb.Append("\",\"limbs\":[");
             for (int i = 0; i < limbs.Length; i++)
@@ -369,7 +372,12 @@ namespace OpenAvatarShield.Editor
                 if (i > 0) sb.Append(',');
                 sb.Append(limbs[i]);
             }
-            sb.Append("],\"param_prefix\":\"").Append(EscapeJson(paramPrefix)).Append("\"}");
+            sb.Append("],\"param_prefix\":\"").Append(EscapeJson(paramPrefix)).Append("\"");
+            if (avtrSalted)
+            {
+                sb.Append(",\"avtr_salted\":true");
+            }
+            sb.Append("}");
             return sb.ToString();
         }
 
@@ -401,6 +409,7 @@ namespace OpenAvatarShield.Editor
                     CiphertextB64 = ExtractJsonString(body, "ciphertext_b64"),
                     MacB64 = ExtractJsonString(body, "mac_b64"),
                     ParamPrefix = ExtractJsonString(body, "param_prefix"),
+                    AvtrSalted = ExtractJsonBool(body, "avtr_salted"),
                     UpdatedUtc = ExtractJsonString(body, "updated_utc")
                 };
             }
@@ -427,6 +436,10 @@ namespace OpenAvatarShield.Editor
                 sb.Append("      \"ciphertext_b64\": \"").Append(EscapeJson(e.CiphertextB64)).Append("\",\n");
                 sb.Append("      \"mac_b64\": \"").Append(EscapeJson(e.MacB64)).Append("\",\n");
                 sb.Append("      \"param_prefix\": \"").Append(EscapeJson(e.ParamPrefix)).Append("\",\n");
+                if (e.AvtrSalted)
+                {
+                    sb.Append("      \"avtr_salted\": true,\n");
+                }
                 sb.Append("      \"updated_utc\": \"").Append(EscapeJson(e.UpdatedUtc)).Append("\"\n");
                 sb.Append("    }");
                 idx++;
@@ -440,6 +453,12 @@ namespace OpenAvatarShield.Editor
         {
             var m = Regex.Match(body, "\"" + Regex.Escape(key) + "\"\\s*:\\s*\"(?<v>(?:\\\\.|[^\"\\\\])*)\"");
             return m.Success ? UnescapeJson(m.Groups["v"].Value) : string.Empty;
+        }
+
+        private static bool ExtractJsonBool(string body, string key)
+        {
+            var m = Regex.Match(body, "\"" + Regex.Escape(key) + "\"\\s*:\\s*(true|false)", RegexOptions.IgnoreCase);
+            return m.Success && string.Equals(m.Groups[1].Value, "true", StringComparison.OrdinalIgnoreCase);
         }
 
         private static string EscapeJson(string s)

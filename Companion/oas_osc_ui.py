@@ -87,6 +87,7 @@ class CompanionController:
         blueprint_id: str,
         param_prefix: str = "OAS_K_",
         iterations: int = osc.PBKDF2_ITERATIONS,
+        sync_mode: str = "sync64",
         avtr_salted: bool = False,
     ) -> dict[str, Any]:
         limbs = [secrets.randbelow(128) for _ in range(8)]
@@ -94,7 +95,7 @@ class CompanionController:
             limbs[0] = 1
         out = osc.save_vault_entry(
             vault_path, passphrase, blueprint_id, limbs, param_prefix,
-            iterations=iterations, avtr_salted=avtr_salted,
+            iterations=iterations, sync_mode=sync_mode, avtr_salted=avtr_salted,
         )
         self.vault_path = str(out)
         return {
@@ -102,6 +103,7 @@ class CompanionController:
             "vault_path": str(out),
             "blueprint_id": blueprint_id,
             "param_prefix": param_prefix,
+            "sync_mode": sync_mode,
             "avtr_salted": avtr_salted,
         }
 
@@ -207,6 +209,7 @@ class CompanionController:
                 "refresh_interval": self.refresh_interval,
                 "active_blueprint": d.active_blueprint if d else None,
                 "active_prefix": d.active_prefix if d else None,
+                "active_sync_mode": d.active_sync_mode if d else "sync64",
                 "active_avtr_salted": d.active_avtr_salted if d else False,
                 "is_unlocked": d.is_unlocked if d else False,
                 "progress": d.current_progress if d else 0.0,
@@ -649,8 +652,9 @@ def run_ctk_gui(controller: CompanionController) -> None:
 
         prog_val = max(0.0, min(1.0, float(st["progress"])))
         prog_bar.set(prog_val)
+        mode_tag = "20-bit 异步 TDM" if st.get("active_sync_mode") == "async20" else "64-bit 同步直传"
         salt_tag = " · avtr_加盐" if st.get("active_avtr_salted") else ""
-        prog_lbl.configure(text=f"解密进度: {prog_val * 100.0:.0f}%{salt_tag} | 当前蓝图: {st['active_blueprint'] or '-'}")
+        prog_lbl.configure(text=f"解密进度: {prog_val * 100.0:.0f}% | 协议: {mode_tag}{salt_tag} | 当前蓝图: {st['active_blueprint'] or '-'}")
 
         players = st["room_players"]
         sig = [(p["display_name"], p.get("user_id", ""), p["is_friend"], p.get("joined_utc", "")) for p in players]
@@ -1188,8 +1192,9 @@ async function refresh(){
   document.getElementById('mState').textContent = s.is_unlocked ? '已解锁' : (s.locked_by_friend_guard ? '好友守卫上锁' : '已锁定');
   document.getElementById('mBp').textContent = s.blueprints.length;
   document.getElementById('mFriend').textContent = s.friends.count;
+  const modeTag = s.active_sync_mode === 'async20' ? '20-bit 异步 TDM' : '64-bit 同步直传';
   const saltTag = s.active_avtr_salted ? ' · avtr_加盐' : '';
-  document.getElementById('progText').textContent = '解密进度: ' + pct + '%' + saltTag + ' | 当前蓝图: ' + (s.active_blueprint || '-');
+  document.getElementById('progText').textContent = '解密进度: ' + pct + '% | 协议: ' + modeTag + saltTag + ' | 当前蓝图: ' + (s.active_blueprint || '-');
   document.getElementById('bar').style.width = pct + '%';
   document.getElementById('fo').checked = s.friend_only_auto_lock;
   const sel = document.getElementById('bpSel');
@@ -1255,6 +1260,7 @@ def create_web_server(controller: CompanionController, host: str = "127.0.0.1", 
                         body["blueprint_id"],
                         body.get("param_prefix", "OAS_K_"),
                         iterations=int(body.get("iterations", osc.PBKDF2_ITERATIONS)),
+                        sync_mode=str(body.get("sync_mode", "sync64")),
                         avtr_salted=bool(body.get("avtr_salted", False)),
                     )
                 elif self.path == "/api/vault/unlock":

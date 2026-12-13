@@ -175,17 +175,21 @@ def encrypt_vault_entry(
     limbs: list[int],
     param_prefix: str = "OAS_K_",
     iterations: int = PBKDF2_ITERATIONS,
+    sync_mode: str = "sync64",
     avtr_salted: bool = False,
 ) -> dict[str, Any]:
     if len(limbs) != 8 or any(not (0 <= x <= 127) for x in limbs):
         raise ValueError("limbs must be 8 integers in [0..127]")
     bp = blueprint_id.strip()
     prefix = param_prefix.strip()
+    mode = "async20" if str(sync_mode).strip().lower() == "async20" else "sync64"
     salt = secrets.token_bytes(16)
     nonce = secrets.token_bytes(16)
     enc_key, mac_key = _derive_master_key(passphrase, salt, iterations)
 
     payload_obj: dict[str, Any] = {"blueprint_id": bp, "limbs": list(limbs), "param_prefix": prefix}
+    if mode == "async20":
+        payload_obj["sync_mode"] = "async20"
     if avtr_salted:
         payload_obj["avtr_salted"] = True
     plaintext = json.dumps(payload_obj, separators=(",", ":")).encode("utf-8")
@@ -200,6 +204,8 @@ def encrypt_vault_entry(
         "param_prefix": prefix,
         "updated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    if mode == "async20":
+        res["sync_mode"] = "async20"
     if avtr_salted:
         res["avtr_salted"] = True
     return res
@@ -230,6 +236,8 @@ def decrypt_vault_entry(
     limbs = obj.get("limbs")
     if not isinstance(limbs, list) or len(limbs) != 8 or any(not (0 <= int(x) <= 127) for x in limbs):
         raise ValueError("Decrypted 56-bit key limbs are malformed.")
+    raw_mode = str(obj.get("sync_mode") or entry.get("sync_mode") or "sync64").strip().lower()
+    obj["sync_mode"] = "async20" if raw_mode == "async20" else "sync64"
     obj["avtr_salted"] = bool(obj.get("avtr_salted", entry.get("avtr_salted", False)))
     return obj
 
@@ -278,6 +286,7 @@ def save_vault_entry(
     limbs: list[int],
     param_prefix: str = "OAS_K_",
     iterations: int = PBKDF2_ITERATIONS,
+    sync_mode: str = "sync64",
     avtr_salted: bool = False,
 ) -> Path:
     path = Path(str(vault_path).strip().strip('"').strip("'"))
@@ -286,7 +295,8 @@ def save_vault_entry(
     else:
         doc = {"version": 1, "cipher": CIPHER_SUITE_ID, "iterations": iterations, "entries": {}}
     doc.setdefault("entries", {})[blueprint_id.strip()] = encrypt_vault_entry(
-        passphrase, blueprint_id, limbs, param_prefix, iterations=iterations, avtr_salted=avtr_salted
+        passphrase, blueprint_id, limbs, param_prefix,
+        iterations=iterations, sync_mode=sync_mode, avtr_salted=avtr_salted,
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -582,6 +592,10 @@ class OscCompanionDaemon:
         refresh_interval: float = 0.0,
         progress_duration: float = 0.45,
         progress_steps: int = 10,
+        async_release_delay: float = 0.18,
+        async_setup_delay: float = 0.22,
+        async_strobe_delay: float = 0.22,
+        async_carousel_interval: float = 1.5,
         friend_only_auto_lock: bool = False,
         room_watcher: VrcLogRoomWatcher | None = None,
         verbose: bool = True,
@@ -594,6 +608,10 @@ class OscCompanionDaemon:
         self.refresh_interval = refresh_interval
         self.progress_duration = max(0.0, float(progress_duration))
         self.progress_steps = max(1, int(progress_steps))
+        self.async_release_delay = max(0.0, float(async_release_delay))
+        self.async_setup_delay = max(0.0, float(async_setup_delay))
+        self.async_strobe_delay = max(0.0, float(async_strobe_delay))
+        self.async_carousel_interval = max(0.0, float(async_carousel_interval))
         self.friend_only_auto_lock = friend_only_auto_lock
         self.room_watcher = room_watcher
         self.verbose = verbose
@@ -601,12 +619,16 @@ class OscCompanionDaemon:
         self._recv_sock: socket.socket | None = None
         self._send_sock: socket.socket | None = None
         self._stop_event = threading.Event()
+        self._cancel_event = threading.Event()
         self._recv_thread: threading.Thread | None = None
         self._refresh_thread: threading.Thread | None = None
         self._lock = threading.Lock()
+        self._transfer_gen: int = 0
+        self._carousel_group: int = 0
 
         self.active_blueprint: str | None = None
         self.active_prefix: str | None = None
+        self.active_sync_mode: str = "sync64"
         self.active_avtr_salted: bool = False
         self.is_unlocked: bool = False
         self.current_progress: float = 0.0
@@ -622,22 +644,78 @@ class OscCompanionDaemon:
         if self.verbose:
             print(f"[{ts}] {msg}", flush=True)
 
+    def _send_param(self, addr: str, val: Any) -> None:
+        if self._send_sock is None:
+            return
+        pkt = encode_osc_message(addr, val)
+        self._send_sock.sendto(pkt, (self.send_host, self.send_port))
+
     def send_limbs(self, param_prefix: str, limbs: list[int]) -> None:
         if self._send_sock is None:
             return
         for i, val in enumerate(limbs):
-            addr = f"/avatar/parameters/{param_prefix}{i}"
-            pkt = encode_osc_message(addr, float(val) / 127.0)
-            self._send_sock.sendto(pkt, (self.send_host, self.send_port))
+            self._send_param(f"/avatar/parameters/{param_prefix}{i}", float(val) / 127.0)
 
     def send_unlock(self, param_prefix: str, unlocked: bool) -> None:
         flag = bool(unlocked)
         self.current_progress = 1.0 if flag else 0.0
         if self._send_sock is None:
             return
-        addr = f"/avatar/parameters/{param_prefix}Unlock"
-        pkt = encode_osc_message(addr, flag)
-        self._send_sock.sendto(pkt, (self.send_host, self.send_port))
+        self._send_param(f"/avatar/parameters/{param_prefix}Unlock", flag)
+
+    def _send_async20_lock(self, param_prefix: str) -> None:
+        if self._send_sock is None:
+            return
+        self._send_param(f"/avatar/parameters/{param_prefix}WE", False)
+        self._send_param(f"/avatar/parameters/{param_prefix}En", False)
+        self._send_param(f"/avatar/parameters/{param_prefix}G0", False)
+        self._send_param(f"/avatar/parameters/{param_prefix}G1", False)
+        self._send_param(f"/avatar/parameters/{param_prefix}D0", 0.0)
+        self._send_param(f"/avatar/parameters/{param_prefix}D1", 0.0)
+
+    def _sleep_cancellable(self, seconds: float, expected_gen: int) -> bool:
+        if seconds <= 0.0:
+            return not self._stop_event.is_set() and self._transfer_gen == expected_gen
+        deadline = time.monotonic() + seconds
+        while True:
+            if self._stop_event.is_set() or self._transfer_gen != expected_gen:
+                return False
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                return True
+            self._cancel_event.wait(min(rem, 0.02))
+
+    def _send_async20_frame(
+        self,
+        param_prefix: str,
+        group_idx: int,
+        d0_limb: int,
+        d1_limb: int,
+        *,
+        need_release: bool,
+        expected_gen: int,
+    ) -> bool:
+        """Strict 3-beat handshake: WE=0 (release) -> set G0/G1/D0/D1 (setup) -> WE=1 (strobe)."""
+        if self._send_sock is None:
+            return False
+        if need_release:
+            self._send_param(f"/avatar/parameters/{param_prefix}WE", False)
+            if not self._sleep_cancellable(self.async_release_delay, expected_gen):
+                return False
+
+        self._send_param(f"/avatar/parameters/{param_prefix}En", True)
+        self._send_param(f"/avatar/parameters/{param_prefix}WE", False)
+        self._send_param(f"/avatar/parameters/{param_prefix}G0", bool(group_idx & 1))
+        self._send_param(f"/avatar/parameters/{param_prefix}G1", bool((group_idx >> 1) & 1))
+        self._send_param(f"/avatar/parameters/{param_prefix}D0", float(d0_limb) / 127.0)
+        self._send_param(f"/avatar/parameters/{param_prefix}D1", float(d1_limb) / 127.0)
+        if not self._sleep_cancellable(self.async_setup_delay, expected_gen):
+            return False
+
+        self._send_param(f"/avatar/parameters/{param_prefix}WE", True)
+        if not self._sleep_cancellable(self.async_strobe_delay, expected_gen):
+            return False
+        return True
 
     @staticmethod
     def _resolve_wire_limbs(entry: dict[str, Any], blueprint_id: str) -> list[int]:
@@ -648,24 +726,37 @@ class OscCompanionDaemon:
 
     def unlock_blueprint(self, blueprint_id: str, *, bypass_friend_guard: bool = False) -> bool:
         with self._lock:
+            self._transfer_gen += 1
+            my_gen = self._transfer_gen
+            self._cancel_event.set()
+            self._cancel_event.clear()
+
             entry = self.keys_by_blueprint.get(blueprint_id)
             if entry is None:
                 prev_prefix = self.active_prefix if self.is_unlocked else None
+                prev_mode = self.active_sync_mode
                 self.active_blueprint = blueprint_id
                 self.active_prefix = None
+                self.active_sync_mode = "sync64"
                 self.active_avtr_salted = False
                 self.is_unlocked = False
+                self.current_progress = 0.0
                 self.locked_by_friend_guard = False
                 if prev_prefix:
-                    self.send_unlock(prev_prefix, False)
-                    self.send_limbs(prev_prefix, [0] * 8)
+                    if prev_mode == "async20":
+                        self._send_async20_lock(prev_prefix)
+                    else:
+                        self.send_unlock(prev_prefix, False)
+                        self.send_limbs(prev_prefix, [0] * 8)
                 self._log(f"[OAS-OSC] Unauthorized/unknown avatar '{blueprint_id}' -> key NOT sent (locked).", "warn")
                 return False
 
             prefix = str(entry["param_prefix"])
             limbs = self._resolve_wire_limbs(entry, blueprint_id)
+            mode = "async20" if str(entry.get("sync_mode", "sync64")).lower() == "async20" else "sync64"
             self.active_blueprint = blueprint_id
             self.active_prefix = prefix
+            self.active_sync_mode = mode
             self.active_avtr_salted = bool(entry.get("avtr_salted", False))
 
             if (
@@ -675,33 +766,72 @@ class OscCompanionDaemon:
                 and self.room_watcher.has_non_friends()
             ):
                 self.is_unlocked = False
+                self.current_progress = 0.0
                 self.locked_by_friend_guard = True
-                self.send_unlock(prefix, False)
-                self.send_limbs(prefix, [0] * 8)
+                if mode == "async20":
+                    self._send_async20_lock(prefix)
+                else:
+                    self.send_unlock(prefix, False)
+                    self.send_limbs(prefix, [0] * 8)
                 self._log(f"[OAS-OSC] Friend Guard active: non-friend in room -> keeping '{blueprint_id}' locked.", "warn")
                 return False
 
             self.locked_by_friend_guard = False
-            self.is_unlocked = True
-            self.send_limbs(prefix, limbs)
-            self.send_unlock(prefix, True)
+            if mode == "sync64":
+                self.is_unlocked = True
+                self.send_limbs(prefix, limbs)
+                self.send_unlock(prefix, True)
+                self._log(
+                    f"[OAS-OSC] Verified '{blueprint_id}' (sync64) -> sent /avatar/parameters/{prefix}0..7 = {limbs} + Unlock=True (1-bit Bool).",
+                    "ok",
+                )
+                return True
 
+        # Async 20-bit 4-frame TDM transmission runs outside self._lock so lock_current can interrupt immediately
+        self.current_progress = 0.0
+        for g in range(4):
+            ok = self._send_async20_frame(
+                prefix,
+                g,
+                limbs[2 * g],
+                limbs[2 * g + 1],
+                need_release=(g > 0),
+                expected_gen=my_gen,
+            )
+            if not ok:
+                return False
+            self.current_progress = (g + 1) * 0.25
+
+        with self._lock:
+            if self._transfer_gen != my_gen:
+                return False
+            self._send_param(f"/avatar/parameters/{prefix}WE", False)
+            self._carousel_group = 0
+            self.is_unlocked = True
+            self.current_progress = 1.0
             self._log(
-                f"[OAS-OSC] Verified '{blueprint_id}' -> sent /avatar/parameters/{prefix}0..7 = {limbs} + Unlock=True (1-bit Bool).",
+                f"[OAS-OSC] Verified '{blueprint_id}' (async20 · 20 bits) -> latched 4 TDM frames to '{prefix}D0/D1/G0/G1/WE/En'.",
                 "ok",
             )
             return True
 
     def lock_current(self, reason: str = "manual") -> None:
         with self._lock:
+            self._transfer_gen += 1
+            self._cancel_event.set()
             prefix = self.active_prefix
+            mode = self.active_sync_mode
             bp = self.active_blueprint
             self.is_unlocked = False
             self.current_progress = 0.0
             if prefix:
-                self.send_unlock(prefix, False)
-                self.send_limbs(prefix, [0] * 8)
-                self._log(f"[OAS-OSC] Locked '{bp}' ({reason}) -> sent Unlock=False & 8x 0.0 to '{prefix}*'.", "warn")
+                if mode == "async20":
+                    self._send_async20_lock(prefix)
+                    self._log(f"[OAS-OSC] Locked '{bp}' ({reason}) -> sent En=False & cleared '{prefix}*'.", "warn")
+                else:
+                    self.send_unlock(prefix, False)
+                    self.send_limbs(prefix, [0] * 8)
+                    self._log(f"[OAS-OSC] Locked '{bp}' ({reason}) -> sent Unlock=False & 8x 0.0 to '{prefix}*'.", "warn")
 
     def evaluate_room_policy(self) -> None:
         if not self.friend_only_auto_lock or self.room_watcher is None:
@@ -727,7 +857,7 @@ class OscCompanionDaemon:
         self._recv_thread = threading.Thread(target=self._recv_loop, daemon=True)
         self._recv_thread.start()
 
-        if self.refresh_interval > 0.0:
+        if self.refresh_interval > 0.0 or self.async_carousel_interval > 0.0:
             self._refresh_thread = threading.Thread(target=self._refresh_loop, daemon=True)
             self._refresh_thread.start()
 
@@ -743,6 +873,7 @@ class OscCompanionDaemon:
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._cancel_event.set()
         if self.room_watcher is not None:
             self.room_watcher.stop()
         if self._recv_thread is not None:
@@ -772,13 +903,47 @@ class OscCompanionDaemon:
                     self.unlock_blueprint(args[0].strip())
 
     def _refresh_loop(self) -> None:
-        while not self._stop_event.wait(self.refresh_interval):
+        while not self._stop_event.is_set():
             with self._lock:
-                if self.is_unlocked and self.active_blueprint and self.active_prefix:
-                    entry = self.keys_by_blueprint.get(self.active_blueprint)
-                    if entry is not None:
-                        self.send_limbs(self.active_prefix, self._resolve_wire_limbs(entry, self.active_blueprint))
-                        self.send_unlock(self.active_prefix, True)
+                mode = self.active_sync_mode
+                unlocked = self.is_unlocked
+                bp = self.active_blueprint
+                prefix = self.active_prefix
+                my_gen = self._transfer_gen
+                g = self._carousel_group
+                entry = self.keys_by_blueprint.get(bp) if (unlocked and bp) else None
+
+            wait_s = self.async_carousel_interval if mode == "async20" else self.refresh_interval
+            if wait_s <= 0.0:
+                if self._stop_event.wait(0.25):
+                    break
+                continue
+            if self._stop_event.wait(wait_s):
+                break
+
+            if not unlocked or entry is None or not prefix or not bp:
+                continue
+
+            limbs = self._resolve_wire_limbs(entry, bp)
+            if mode == "async20":
+                ok = self._send_async20_frame(
+                    prefix,
+                    g,
+                    limbs[2 * g],
+                    limbs[2 * g + 1],
+                    need_release=True,
+                    expected_gen=my_gen,
+                )
+                if ok:
+                    with self._lock:
+                        if self._transfer_gen == my_gen and self.is_unlocked:
+                            self._send_param(f"/avatar/parameters/{prefix}WE", False)
+                            self._carousel_group = (g + 1) % 4
+            else:
+                with self._lock:
+                    if self.is_unlocked and self.active_prefix == prefix:
+                        self.send_limbs(prefix, limbs)
+                        self.send_unlock(prefix, True)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -798,6 +963,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--lock", type=str, default=None, metavar="BLUEPRINT_ID", help="Send lock (0.0) once for blueprintId and exit")
     p.add_argument("--create-demo-entry", type=str, default=None, metavar="BLUEPRINT_ID", help="Create a random 56-bit demo vault entry")
     p.add_argument("--param-prefix", type=str, default="OAS_K_", help="Parameter prefix for --create-demo-entry")
+    p.add_argument("--sync-mode", choices=("sync64", "async20"), default="sync64", help="Sync protocol mode for --create-demo-entry")
     p.add_argument("--avtr-salted", action="store_true", help="Bind demo entry key derivation to blueprintId via HMAC-SHA256")
     return p
 
@@ -812,7 +978,10 @@ def main(argv: list[str] | None = None) -> int:
         limbs = [secrets.randbelow(128) for _ in range(8)]
         if not any(limbs):
             limbs[0] = 1
-        out = save_vault_entry(args.vault, passphrase, args.create_demo_entry, limbs, args.param_prefix, avtr_salted=args.avtr_salted)
+        out = save_vault_entry(
+            args.vault, passphrase, args.create_demo_entry, limbs, args.param_prefix,
+            sync_mode=args.sync_mode, avtr_salted=args.avtr_salted,
+        )
         print(f"Saved encrypted 56-bit entry for '{args.create_demo_entry}' to {out}")
         return 0
 

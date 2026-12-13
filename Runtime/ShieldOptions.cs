@@ -3,6 +3,20 @@ using UnityEngine;
 
 namespace OpenAvatarShield.Runtime
 {
+    public enum OscSyncProtocolMode
+    {
+        /// <summary>
+        /// Direct 8 synced Floats (64/256 bits, instant unlock, 1-state FX pass-through).
+        /// </summary>
+        Sync64Direct = 0,
+
+        /// <summary>
+        /// 4-frame Time-Division Multiplexing over 20/256 bits (2 Floats + 4 Bools) with
+        /// 0-CRT Mecanim AAP local memory latch (~2s unlock + background late-joiner carousel).
+        /// </summary>
+        Async20Tdm = 1
+    }
+
     public enum LockedPresentationMode
     {
         /// <summary>
@@ -70,7 +84,10 @@ namespace OpenAvatarShield.Runtime
         public string overrideBlueprintId = "";
 
         [Header("Local Key Vault & OSC Unlock")]
-        [Tooltip("OSC synced Float parameter prefix (8 parameters: <prefix>0 .. <prefix>7, 64/256 sync bits).")]
+        [Tooltip("Choose 64-bit instant sync (8 Floats) or 20-bit 4-frame TDM async sync (2 Floats + 4 Bools, saves 44 sync bits).")]
+        public OscSyncProtocolMode syncProtocolMode = OscSyncProtocolMode.Async20Tdm;
+
+        [Tooltip("OSC synced parameter prefix (Sync64: <prefix>0..7; Async20: <prefix>D0/D1/G0/G1/WE/En).")]
         public string oscParamPrefix = "OAS_K_";
 
         [Tooltip("Path to the encrypted local key vault (relative to Unity project root or absolute; unreferenced .json files are never packed into .vrca).")]

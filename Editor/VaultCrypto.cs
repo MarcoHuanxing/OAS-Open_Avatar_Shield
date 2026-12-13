@@ -25,6 +25,7 @@ namespace OpenAvatarShield.Editor
             public string CiphertextB64;
             public string MacB64;
             public string ParamPrefix;
+            public string SyncMode;
             public bool AvtrSalted;
             public string UpdatedUtc;
         }
@@ -82,6 +83,7 @@ namespace OpenAvatarShield.Editor
             string blueprintId,
             byte[] limbs,
             string paramPrefix,
+            string syncMode = "sync64",
             bool avtrSalted = false)
         {
             if (string.IsNullOrEmpty(passphrase))
@@ -97,6 +99,7 @@ namespace OpenAvatarShield.Editor
 
             string bp = (blueprintId ?? string.Empty).Trim();
             string prefix = (paramPrefix ?? "OAS_K_").Trim();
+            string mode = string.Equals(syncMode, "async20", StringComparison.OrdinalIgnoreCase) ? "async20" : "sync64";
 
             byte[] salt = new byte[16];
             byte[] nonce = new byte[16];
@@ -112,7 +115,7 @@ namespace OpenAvatarShield.Editor
             Buffer.BlockCopy(masterKey, 0, encKey, 0, 32);
             Buffer.BlockCopy(masterKey, 32, macKey, 0, 32);
 
-            string plaintextJson = BuildPlaintextJson(bp, limbs, prefix, avtrSalted);
+            string plaintextJson = BuildPlaintextJson(bp, limbs, prefix, mode, avtrSalted);
             byte[] plaintextBytes = Encoding.UTF8.GetBytes(plaintextJson);
             byte[] ciphertext = HmacSha256CtrXor(encKey, nonce, plaintextBytes);
             byte[] mac = ComputeEntryMac(macKey, bp, prefix, salt, nonce, ciphertext);
@@ -125,6 +128,7 @@ namespace OpenAvatarShield.Editor
                 CiphertextB64 = Convert.ToBase64String(ciphertext),
                 MacB64 = Convert.ToBase64String(mac),
                 ParamPrefix = prefix,
+                SyncMode = mode,
                 AvtrSalted = avtrSalted,
                 UpdatedUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
             };
@@ -362,9 +366,9 @@ namespace OpenAvatarShield.Editor
             }
         }
 
-        private static string BuildPlaintextJson(string blueprintId, byte[] limbs, string paramPrefix, bool avtrSalted)
+        private static string BuildPlaintextJson(string blueprintId, byte[] limbs, string paramPrefix, string syncMode, bool avtrSalted)
         {
-            var sb = new StringBuilder(160);
+            var sb = new StringBuilder(192);
             sb.Append("{\"blueprint_id\":\"").Append(EscapeJson(blueprintId));
             sb.Append("\",\"limbs\":[");
             for (int i = 0; i < limbs.Length; i++)
@@ -373,6 +377,10 @@ namespace OpenAvatarShield.Editor
                 sb.Append(limbs[i]);
             }
             sb.Append("],\"param_prefix\":\"").Append(EscapeJson(paramPrefix)).Append("\"");
+            if (string.Equals(syncMode, "async20", StringComparison.Ordinal))
+            {
+                sb.Append(",\"sync_mode\":\"async20\"");
+            }
             if (avtrSalted)
             {
                 sb.Append(",\"avtr_salted\":true");
@@ -409,6 +417,7 @@ namespace OpenAvatarShield.Editor
                     CiphertextB64 = ExtractJsonString(body, "ciphertext_b64"),
                     MacB64 = ExtractJsonString(body, "mac_b64"),
                     ParamPrefix = ExtractJsonString(body, "param_prefix"),
+                    SyncMode = ExtractJsonString(body, "sync_mode"),
                     AvtrSalted = ExtractJsonBool(body, "avtr_salted"),
                     UpdatedUtc = ExtractJsonString(body, "updated_utc")
                 };
@@ -436,6 +445,10 @@ namespace OpenAvatarShield.Editor
                 sb.Append("      \"ciphertext_b64\": \"").Append(EscapeJson(e.CiphertextB64)).Append("\",\n");
                 sb.Append("      \"mac_b64\": \"").Append(EscapeJson(e.MacB64)).Append("\",\n");
                 sb.Append("      \"param_prefix\": \"").Append(EscapeJson(e.ParamPrefix)).Append("\",\n");
+                if (!string.IsNullOrEmpty(e.SyncMode))
+                {
+                    sb.Append("      \"sync_mode\": \"").Append(EscapeJson(e.SyncMode)).Append("\",\n");
+                }
                 if (e.AvtrSalted)
                 {
                     sb.Append("      \"avtr_salted\": true,\n");

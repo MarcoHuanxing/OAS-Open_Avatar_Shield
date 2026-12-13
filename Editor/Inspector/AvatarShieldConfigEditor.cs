@@ -8,6 +8,12 @@ namespace OpenAvatarShield.Editor.Inspector
     [CustomEditor(typeof(AvatarShieldConfig))]
     public sealed class AvatarShieldConfigEditor : UnityEditor.Editor
     {
+        private static readonly string[] SyncProtocolLabels =
+        {
+            "同步直传模式 (64 bits · 瞬时解锁，0 延迟)",
+            "异步时分复用模式 (20 bits · 节省 44 bits，0-CRT AAP 锁存)"
+        };
+
         private static readonly string[] LockedModeLabels =
         {
             "崩碎网格态（未解锁显示打乱刺猬 · 0 额外同步比特）",
@@ -70,15 +76,23 @@ namespace OpenAvatarShield.Editor.Inspector
             }
 
             // ---- Live Status Box ----
-            int syncBits = config.options.injectFxLayer
-                ? (config.options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? 65 : 64)
-                : 0;
+            bool isAsync20 = config.options.syncProtocolMode == OscSyncProtocolMode.Async20Tdm;
+            int syncBits = 0;
+            if (config.options.injectFxLayer)
+            {
+                syncBits = isAsync20
+                    ? 20
+                    : (config.options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? 65 : 64);
+            }
+            string protoLabel = isAsync20
+                ? "56-bit OSC XTEA · 20-bit 异步 TDM (0-CRT AAP 锁存)"
+                : "56-bit OSC XTEA · 64-bit 同步直传";
             bool hasOfficialAvtr = XteaCipher.IsOfficialBlueprintId(bpId);
             string avtrSaltText = !config.options.bindBlueprintSalt
                 ? "关闭"
                 : (hasOfficialAvtr ? $"已绑定 ({bpId})" : "待空包预上传获取官方 avtr_ ID");
             string statusText =
-                $"加密方案: 56-bit OSC XTEA（密钥仅存本地密钥库，绝不写进 .vrca）\n" +
+                $"加密方案: {protoLabel}（密钥仅存本地密钥库，绝不写进 .vrca）\n" +
                 $"未解锁形态: {(config.options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? "替代模型 + 浮动进度条" : "崩碎网格态")}\n" +
                 $"蓝图 ID / avtr_ 加盐: {avtrSaltText}\n" +
                 $"同步参数开销: {syncBits} / 256 bits | 贴图加密: {(config.options.encryptMainTextures ? "已开启" : "关闭")} | UV0/材质混淆: {(config.options.encryptMeshUv0 || config.options.obfuscateMaterialParams ? "已开启" : "关闭")} | 棍木混淆: {(config.options.enableMemeNameObfuscation ? "已开启" : "关闭")}\n" +
@@ -238,6 +252,16 @@ namespace OpenAvatarShield.Editor.Inspector
                     {
                         EditorGUILayout.LabelField($"实际保存位置: {resolvedVault}", EditorStyles.miniLabel);
                     }
+                }
+
+                SerializedProperty protoProp = opt.FindPropertyRelative("syncProtocolMode");
+                if (protoProp != null)
+                {
+                    int newProto = EditorGUILayout.Popup(
+                        new GUIContent("同步协议模式", "64-bit 瞬时解锁；20-bit 异步 TDM 节省 44 bits（约 2 秒完成 4 帧解锁，后台轮播支持迟到玩家，Fallback 进度条 0 额外比特）。"),
+                        protoProp.enumValueIndex,
+                        SyncProtocolLabels);
+                    protoProp.enumValueIndex = newProto;
                 }
 
                 SerializedProperty lockedProp = opt.FindPropertyRelative("lockedMode");

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using nadena.dev.ndmf;
 using UnityEditor;
@@ -15,12 +16,27 @@ namespace OpenAvatarShield.Editor
         private const string FallbackOscShaderName = "OpenAvatarShield/Toon (OSC XTEA)";
         public const string MatObfuscatedPropertyName = "_OasMatObfuscated";
 
+        // Hidden SRP / pipeline-conversion alias properties declared by stock lilToon (never sampled in VRChat BRP)
+        // that mirror _MainTex / _Color and would otherwise leak unencrypted originals into .vrca.
+        private static readonly HashSet<string> HiddenAliasTextureProperties = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "_BaseMap",
+            "_BaseColorMap",
+            "_Albedo",
+            "_MainTexture",
+            "_DiffuseTex"
+        };
+
+        private static readonly HashSet<string> HiddenAliasColorProperties = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "_BaseColor"
+        };
+
         public override string DisplayName => "OpenAvatarShield: Bind Shader Parameters & Lock Materials";
 
         /// <summary>
-        /// Copies every property that exists in BOTH shaders (matching name and type) from src to dst
-        /// without replacing dst's property sheet (unlike Material.CopyPropertiesFromMaterial, which
-        /// overwrites the saved-property table and drops companion-only _Oas* properties).
+        /// Copies every active property that exists in BOTH shaders (matching name and type) from src to dst
+        /// without replacing dst's property sheet or inheriting orphan m_SavedProperties / hidden SRP aliases.
         /// </summary>
         public static void CopyCommonProperties(Material dst, Material src)
         {
@@ -29,6 +45,10 @@ namespace OpenAvatarShield.Editor
             for (int i = 0; i < n; i++)
             {
                 string name = ss.GetPropertyName(i);
+                if (HiddenAliasTextureProperties.Contains(name) || HiddenAliasColorProperties.Contains(name))
+                {
+                    continue;
+                }
                 if (!dst.HasProperty(name))
                 {
                     continue;
@@ -67,6 +87,88 @@ namespace OpenAvatarShield.Editor
             dst.enableInstancing = src.enableInstancing;
             dst.doubleSidedGI = src.doubleSidedGI;
             dst.globalIlluminationFlags = src.globalIlluminationFlags;
+        }
+
+        /// <summary>
+        /// Strips hidden SRP/fallback aliases (_BaseMap, _BaseColorMap, _BaseColor, etc.) and any undeclared
+        /// orphan m_SavedProperties.m_TexEnvs / m_Colors entries so unencrypted textures never leak into .vrca.
+        /// </summary>
+        internal static void SanitizeClonedMaterialAliases(Material mat)
+        {
+            if (mat == null)
+            {
+                return;
+            }
+
+            foreach (string texName in HiddenAliasTextureProperties)
+            {
+                if (mat.HasProperty(texName))
+                {
+                    mat.SetTexture(texName, null);
+                    mat.SetTextureScale(texName, Vector2.one);
+                    mat.SetTextureOffset(texName, Vector2.zero);
+                }
+            }
+            foreach (string colName in HiddenAliasColorProperties)
+            {
+                if (mat.HasProperty(colName))
+                {
+                    mat.SetColor(colName, Color.white);
+                }
+            }
+
+            var so = new SerializedObject(mat);
+            so.Update();
+            bool modified = false;
+
+            SerializedProperty texEnvs = so.FindProperty("m_SavedProperties.m_TexEnvs");
+            if (texEnvs != null && texEnvs.isArray)
+            {
+                for (int i = texEnvs.arraySize - 1; i >= 0; i--)
+                {
+                    SerializedProperty elem = texEnvs.GetArrayElementAtIndex(i);
+                    string propName = elem.FindPropertyRelative("first")?.stringValue;
+                    if (string.IsNullOrEmpty(propName))
+                    {
+                        continue;
+                    }
+                    if (HiddenAliasTextureProperties.Contains(propName) || !mat.HasProperty(propName))
+                    {
+                        SerializedProperty texRef = elem.FindPropertyRelative("second.m_Texture");
+                        if (texRef != null)
+                        {
+                            texRef.objectReferenceValue = null;
+                        }
+                        texEnvs.DeleteArrayElementAtIndex(i);
+                        modified = true;
+                    }
+                }
+            }
+
+            SerializedProperty colors = so.FindProperty("m_SavedProperties.m_Colors");
+            if (colors != null && colors.isArray)
+            {
+                for (int i = colors.arraySize - 1; i >= 0; i--)
+                {
+                    SerializedProperty elem = colors.GetArrayElementAtIndex(i);
+                    string propName = elem.FindPropertyRelative("first")?.stringValue;
+                    if (string.IsNullOrEmpty(propName))
+                    {
+                        continue;
+                    }
+                    if (HiddenAliasColorProperties.Contains(propName) || !mat.HasProperty(propName))
+                    {
+                        colors.DeleteArrayElementAtIndex(i);
+                        modified = true;
+                    }
+                }
+            }
+
+            if (modified)
+            {
+                so.ApplyModifiedPropertiesWithoutUndo();
+            }
+            EditorUtility.SetDirty(mat);
         }
 
         protected override void Execute(BuildContext context)
@@ -145,16 +247,12 @@ namespace OpenAvatarShield.Editor
                         }
 
                         // Construct a standalone non-variant Material directly from targetShader in memory.
+                        // Always use CopyCommonProperties (never CopyPropertiesFromMaterial) so orphan
+                        // m_SavedProperties.m_TexEnvs and hidden SRP aliases (_BaseMap/_BaseColorMap) are never inherited.
                         clone = new Material(targetShader);
                         bool hasPropBeforeCopy = clone.HasProperty(requiredProp);
-                        if (targetShader != src.shader)
-                        {
-                            CopyCommonProperties(clone, src);
-                        }
-                        else
-                        {
-                            clone.CopyPropertiesFromMaterial(src);
-                        }
+                        CopyCommonProperties(clone, src);
+                        SanitizeClonedMaterialAliases(clone);
                         clone.name = src.name + "_OAS";
                         clone.renderQueue = src.renderQueue;
                         clone.enableInstancing = src.enableInstancing;
@@ -210,6 +308,10 @@ namespace OpenAvatarShield.Editor
                                 }
                             }
                             clone.SetFloat(MatObfuscatedPropertyName, (float)obfMask);
+                            if (obfMask != 0)
+                            {
+                                SanitizeClonedMaterialAliases(clone);
+                            }
                         }
 
                         context.AssetSaver.SaveAsset(clone);

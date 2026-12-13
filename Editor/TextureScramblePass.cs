@@ -18,6 +18,28 @@ namespace OpenAvatarShield.Editor
         public const string MainTexPropertyName = "_MainTex";
         public const string OasMainTexPropertyName = "_OasMainTex";
 
+        // lilToon feature-toggle float -> texture slots that are inert when toggle < 0.5
+        // yet would still pull unencrypted original textures into .vrca if left assigned.
+        private static readonly (string ToggleProp, string[] TexSlots)[] DisabledFeatureTextureSlots =
+        {
+            ("_UseShadow", new[] { "_ShadowColorTex", "_Shadow2ndColorTex", "_Shadow3rdColorTex", "_ShadowBorderMask", "_ShadowBlurMask", "_ShadowStrengthMask" }),
+            ("_UseBacklight", new[] { "_BacklightColorTex" }),
+            ("_UseMain2ndTex", new[] { "_Main2ndTex", "_Main2ndBlendMask" }),
+            ("_UseMain3rdTex", new[] { "_Main3rdTex", "_Main3rdBlendMask" }),
+            ("_UseEmission", new[] { "_EmissionMap", "_EmissionBlendMask" }),
+            ("_UseEmission2nd", new[] { "_Emission2ndMap", "_Emission2ndBlendMask" }),
+            ("_UseRim", new[] { "_RimColorTex" }),
+            ("_UseMatCap", new[] { "_MatCapTex", "_MatCapBlendMask", "_MatCapBumpMap" }),
+            ("_UseMatCap2nd", new[] { "_MatCap2ndTex", "_MatCap2ndBlendMask", "_MatCap2ndBumpMap" }),
+            ("_UseOutline", new[] { "_OutlineTex", "_OutlineWidthMask" }),
+            ("_UseBumpMap", new[] { "_BumpMap" }),
+            ("_UseBump2ndMap", new[] { "_Bump2ndMap", "_Bump2ndScaleMask" }),
+            ("_UseReflection", new[] { "_SmoothnessTex", "_MetallicGlossMap", "_ReflectionColorTex" }),
+            ("_UseGlitter", new[] { "_GlitterColorTex" }),
+            ("_UseFur", new[] { "_FurNoiseMask", "_FurMask", "_FurLengthMask" }),
+            ("_UseDissolve", new[] { "_DissolveMask", "_DissolveNoiseMask" })
+        };
+
         public override string DisplayName => "OpenAvatarShield: 0-CRT Feistel Texture Encryption";
 
         protected override void Execute(BuildContext context)
@@ -97,6 +119,92 @@ namespace OpenAvatarShield.Editor
                 }
 
                 mat.SetFloat(TexEncryptedPropertyName, 1.0f);
+            }
+
+            if (encryptedBySource.Count > 0)
+            {
+                var encryptedSources = new HashSet<Texture2D>(encryptedBySource.Keys);
+                ScrubAndAuditLeakedTextureRefs(state.AllClonedMaterials, encryptedSources);
+            }
+        }
+
+        private static void ScrubAndAuditLeakedTextureRefs(
+            List<Material> clonedMaterials,
+            HashSet<Texture2D> encryptedSources)
+        {
+            for (int m = 0; m < clonedMaterials.Count; m++)
+            {
+                Material mat = clonedMaterials[m];
+                if (mat == null)
+                {
+                    continue;
+                }
+
+                // 1. Purge hidden SRP aliases (_BaseMap, _BaseColorMap, _BaseColor) and undeclared orphan m_TexEnvs.
+                MaterialPatchPass.SanitizeClonedMaterialAliases(mat);
+
+                // 2. Clear disabled lilToon feature slots that still reference any encrypted source texture.
+                var slotsToPurge = new HashSet<string>(System.StringComparer.Ordinal);
+                for (int f = 0; f < DisabledFeatureTextureSlots.Length; f++)
+                {
+                    var (toggleProp, texSlots) = DisabledFeatureTextureSlots[f];
+                    if (!mat.HasProperty(toggleProp) || mat.GetFloat(toggleProp) >= 0.5f)
+                    {
+                        continue;
+                    }
+                    for (int s = 0; s < texSlots.Length; s++)
+                    {
+                        string slot = texSlots[s];
+                        if (mat.HasProperty(slot) && mat.GetTexture(slot) is Texture2D t && encryptedSources.Contains(t))
+                        {
+                            mat.SetTexture(slot, null);
+                            slotsToPurge.Add(slot);
+                        }
+                    }
+                }
+
+                // 3. Remove purged disabled slots from m_SavedProperties.m_TexEnvs and audit any remaining active slot leaks.
+                var so = new SerializedObject(mat);
+                so.Update();
+                bool modified = false;
+                SerializedProperty texEnvs = so.FindProperty("m_SavedProperties.m_TexEnvs");
+                if (texEnvs != null && texEnvs.isArray)
+                {
+                    for (int i = texEnvs.arraySize - 1; i >= 0; i--)
+                    {
+                        SerializedProperty elem = texEnvs.GetArrayElementAtIndex(i);
+                        string propName = elem.FindPropertyRelative("first")?.stringValue;
+                        SerializedProperty texRef = elem.FindPropertyRelative("second.m_Texture");
+                        if (string.IsNullOrEmpty(propName) || texRef == null)
+                        {
+                            continue;
+                        }
+
+                        if (slotsToPurge.Contains(propName))
+                        {
+                            texRef.objectReferenceValue = null;
+                            texEnvs.DeleteArrayElementAtIndex(i);
+                            modified = true;
+                            continue;
+                        }
+
+                        if (propName != OasMainTexPropertyName &&
+                            propName != MainTexPropertyName &&
+                            texRef.objectReferenceValue is Texture2D leaked &&
+                            encryptedSources.Contains(leaked))
+                        {
+                            Debug.LogWarning(
+                                $"[OpenAvatarShield] 警告：材质 '{mat.name}' 的启用槽位 '{propName}' 仍引用了未加密原贴图 '{leaked.name}'，" +
+                                "原图可能会被打包进 .vrca（如需完全防抠图，请为该槽位换用独立贴图或关闭对应功能）。");
+                        }
+                    }
+                }
+
+                if (modified)
+                {
+                    so.ApplyModifiedPropertiesWithoutUndo();
+                }
+                EditorUtility.SetDirty(mat);
             }
         }
 

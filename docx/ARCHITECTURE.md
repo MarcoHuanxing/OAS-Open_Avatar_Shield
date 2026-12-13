@@ -77,7 +77,7 @@ flowchart LR
 
 1. **0-CRT 16×16 Feistel 贴图加密（`TextureScramblePass` + `OpenAvatarShieldTex.hlsl`）**：
    - 使用 4 轮 8-bit 平衡 Feistel 双射洗牌 `16×16` 图块 + 每块 6 向 RGB 通道置乱 + GPU `LIL_SAMPLE_2D_GRAD` / `tex2Dgrad` 半像素钳位采样（零 CRT、零接缝）。
-   - **槽位隔离（`isolateMainTexSlot`）**：将加密主贴图放入 `_OasMainTex`，原版 `_MainTex` 槽位仅放 16×16 占位噪点图。64 倍数尺寸贴图自动使用 `DXT5` 压缩（4×4 压缩块与 16×16 Feistel 块边界严格对齐，避免 4 倍显存膨胀）。
+   - **槽位隔离与防泄漏清理（`isolateMainTexSlot`）**：将加密主贴图放入 `_OasMainTex`，原版 `_MainTex` 槽位仅放 16×16 占位噪点图；同时在 `MaterialPatchPass` 与 `TextureScramblePass` 中彻底清理 `lilToon` 隐藏的 SRP 兼容别名（`_BaseMap`、`_BaseColorMap`、`_BaseColor`）、旧着色器遗留的孤儿 `m_SavedProperties.m_TexEnvs` 条目以及未启用功能槽位里指向原主贴图的引用，并对仍处于启用状态且直接复用原主贴图的槽位输出构建警告，防止未加密原图被 Unity 打包进 `.vrca`。64 倍数尺寸贴图自动使用 `DXT5` 压缩（4×4 压缩块与 16×16 Feistel 块边界严格对齐，避免 4 倍显存膨胀）。
 2. **静态材质参数可逆混淆（`obfuscateMaterialParams`）**：
    - `AnimatedPropertyScanner` 自动扫描所有 Playable Layer `AnimationClip`（含 float 曲线与 `ObjectReferenceCurve`），跳过任何被动画驱动的属性。
    - 对未动画化的 `_MainTex_ST` 做可逆仿射变换，对未动画化的 `_Color` 在 Linear/Gamma 色彩空间中执行通道翻转 + 6 向 RGB 置乱（纯白 `(1,1,1)` 必然变色；HDR 颜色自动降级为纯置乱），以位掩码写入 `_OasMatObfuscated`。

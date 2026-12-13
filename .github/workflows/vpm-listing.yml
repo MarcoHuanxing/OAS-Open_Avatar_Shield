@@ -35,8 +35,6 @@ jobs:
       - name: Setup Pages
         id: pages
         uses: actions/configure-pages@v6
-        with:
-          enablement: true
 
       - name: Build VPM package zip, index.json & landing page
         env:

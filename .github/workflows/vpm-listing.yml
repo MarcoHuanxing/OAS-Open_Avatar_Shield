@@ -20,20 +20,33 @@ concurrency:
 jobs:
   build-vpm-listing:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
+      - name: Setup Pages
+        id: pages
+        uses: actions/configure-pages@v6
+        with:
+          enablement: true
+
       - name: Build VPM package zip, index.json & landing page
+        env:
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
         run: |
           python3 - <<'PY'
           import hashlib
           import json
+          import os
+          import urllib.parse
           import zipfile
           from pathlib import Path
 
@@ -44,7 +57,10 @@ jobs:
           pkg = json.loads((repo_root / "package.json").read_text(encoding="utf-8"))
           pkg_name = pkg["name"]
           pkg_ver = pkg["version"]
-          base_url = "https://marcohuanxing.github.io/OAS-Open_Avatar_Shield"
+          base_url = (
+              os.environ.get("PAGES_BASE_URL")
+              or "https://marcohuanxing.github.io/OAS-Open_Avatar_Shield"
+          ).rstrip("/")
           zip_name = f"{pkg_name}-{pkg_ver}.zip"
           zip_path = site_dir / zip_name
 
@@ -81,7 +97,8 @@ jobs:
               encoding="utf-8",
           )
 
-          add_url = f"vcc://vpm/addRepo?url={base_url}/index.json"
+          encoded_index = urllib.parse.quote(f"{base_url}/index.json", safe="")
+          add_url = f"vcc://vpm/addRepo?url={encoded_index}"
           html = f"""<!doctype html>
           <html lang="zh-CN">
           <head>
@@ -108,17 +125,15 @@ jobs:
           </html>
           """
           (site_dir / "index.html").write_text(html, encoding="utf-8")
+          (site_dir / ".nojekyll").write_text("", encoding="utf-8")
           print(f"Built {zip_name} (sha256={sha256})")
           PY
 
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
-
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: _site
 
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

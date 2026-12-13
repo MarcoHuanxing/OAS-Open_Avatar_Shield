@@ -78,10 +78,10 @@ namespace OpenAvatarShield.Editor
 
             var nameSet = new HashSet<string>(paramNames);
             bool useFallbackPresentation = state.Options.lockedMode == LockedPresentationMode.FallbackAndProgressBar;
-            string progParamName = prefix + "Prog";
+            string unlockParamName = prefix + "Unlock";
             if (useFallbackPresentation)
             {
-                nameSet.Add(progParamName);
+                nameSet.Add(unlockParamName);
             }
 
             var list = new List<VRCExpressionParameters.Parameter>();
@@ -114,8 +114,8 @@ namespace OpenAvatarShield.Editor
             {
                 list.Add(new VRCExpressionParameters.Parameter
                 {
-                    name = progParamName,
-                    valueType = VRCExpressionParameters.ValueType.Float,
+                    name = unlockParamName,
+                    valueType = VRCExpressionParameters.ValueType.Bool,
                     defaultValue = playModePreview ? 1.0f : 0.0f,
                     saved = false,
                     networkSynced = true
@@ -128,7 +128,7 @@ namespace OpenAvatarShield.Editor
             {
                 Debug.LogError(
                     $"[OpenAvatarShield] Expression parameter sync budget exceeded ({totalCost}/{VRCExpressionParameters.MAX_PARAMETER_COST} bits) " +
-                    "after adding 8 Synced Floats (64 bits) for OSC key unlock.");
+                    $"after adding OSC unlock parameters ({(useFallbackPresentation ? 65 : 64)} bits).");
             }
             descriptor.customExpressions = true;
             descriptor.expressionParameters = exprParams;
@@ -208,10 +208,90 @@ namespace OpenAvatarShield.Editor
 
             if (useFallbackPresentation)
             {
-                InjectFallbackPresentationLayer(context, avatarRoot, fxController, state, progParamName, playModePreview);
+                InjectFallbackPresentationLayer(context, avatarRoot, fxController, state, unlockParamName, playModePreview);
             }
 
             AssignFxController(descriptor, fxController, fxIndex);
+        }
+
+        private static void EnsureBoolParameter(
+            AnimatorController controller,
+            string paramName,
+            bool defaultBool)
+        {
+            var existing = controller.parameters;
+            for (int i = 0; i < existing.Length; i++)
+            {
+                if (existing[i].name == paramName)
+                {
+                    existing[i].type = AnimatorControllerParameterType.Bool;
+                    existing[i].defaultBool = defaultBool;
+                    controller.parameters = existing;
+                    return;
+                }
+            }
+
+            controller.AddParameter(new AnimatorControllerParameter
+            {
+                name = paramName,
+                type = AnimatorControllerParameterType.Bool,
+                defaultBool = defaultBool
+            });
+        }
+
+        private static void BindFallbackRendererCurves(
+            AnimationClip lockedClip,
+            AnimationClip unlockingClip,
+            AnimationClip unlockedClip,
+            GameObject avatarRoot,
+            ShieldBuildContext state,
+            float unlockDuration,
+            bool playModePreview)
+        {
+            var curveOn = new AnimationCurve(new Keyframe(0f, 1f), new Keyframe(1f / 60f, 1f));
+            var curveOff = new AnimationCurve(new Keyframe(0f, 0f), new Keyframe(1f / 60f, 0f));
+            var curveOnDur = new AnimationCurve(new Keyframe(0f, 1f), new Keyframe(unlockDuration, 1f));
+
+            bool boundAnyFallbackRenderer = false;
+            foreach (var r in state.FallbackRenderers)
+            {
+                if (r == null || !r.transform.IsChildOf(avatarRoot.transform))
+                {
+                    continue;
+                }
+                boundAnyFallbackRenderer = true;
+                string rel = AnimationUtility.CalculateTransformPath(r.transform, avatarRoot.transform);
+                if (r.transform.childCount == 0)
+                {
+                    r.gameObject.SetActive(!playModePreview);
+                    var b = EditorCurveBinding.FloatCurve(rel, typeof(GameObject), "m_IsActive");
+                    AnimationUtility.SetEditorCurve(lockedClip, b, curveOn);
+                    if (unlockingClip != null) AnimationUtility.SetEditorCurve(unlockingClip, b, curveOnDur);
+                    AnimationUtility.SetEditorCurve(unlockedClip, b, curveOff);
+                }
+                else
+                {
+                    r.enabled = !playModePreview;
+                    var b = EditorCurveBinding.FloatCurve(rel, r.GetType(), "m_Enabled");
+                    AnimationUtility.SetEditorCurve(lockedClip, b, curveOn);
+                    if (unlockingClip != null) AnimationUtility.SetEditorCurve(unlockingClip, b, curveOnDur);
+                    AnimationUtility.SetEditorCurve(unlockedClip, b, curveOff);
+                }
+            }
+
+            if (!boundAnyFallbackRenderer)
+            {
+                GameObject fallbackGo = state.ActiveFallbackObject ?? state.Options.fallbackReplacementObject;
+                if (fallbackGo != null && fallbackGo.transform.IsChildOf(avatarRoot.transform))
+                {
+                    fallbackGo.SetActive(!playModePreview);
+                    string rel = AnimationUtility.CalculateTransformPath(fallbackGo.transform, avatarRoot.transform);
+                    var b = EditorCurveBinding.FloatCurve(rel, typeof(GameObject), "m_IsActive");
+                    AnimationUtility.SetEditorCurve(lockedClip, b, curveOn);
+                    if (unlockingClip != null) AnimationUtility.SetEditorCurve(unlockingClip, b, curveOnDur);
+                    AnimationUtility.SetEditorCurve(unlockedClip, b, curveOff);
+                }
+            }
         }
 
         private static void InjectFallbackPresentationLayer(
@@ -219,10 +299,10 @@ namespace OpenAvatarShield.Editor
             GameObject avatarRoot,
             AnimatorController fxController,
             ShieldBuildContext state,
-            string progParamName,
+            string unlockBoolParamName,
             bool playModePreview)
         {
-            EnsureParameter(fxController, progParamName, AnimatorControllerParameterType.Float, 0, playModePreview ? 1.0f : 0.0f);
+            EnsureBoolParameter(fxController, unlockBoolParamName, playModePreview);
 
             Renderer progRenderer = state.Options.customProgressBarRenderer;
             if (progRenderer == null && state.Options.autoCreateProgressBar)
@@ -244,101 +324,108 @@ namespace OpenAvatarShield.Editor
                     barMat.SetFloat("_OasProgress", 0f);
                     context.AssetSaver.SaveAsset(barMat);
                     mr.sharedMaterial = barMat;
+                    barGo.SetActive(!playModePreview);
                     progRenderer = mr;
                     state.AutoCreatedProgressBarObject = barGo;
                 }
             }
 
-            GameObject fallbackGo = state.ActiveFallbackObject ?? state.Options.fallbackReplacementObject;
-            if (fallbackGo != null && fallbackGo.transform.IsChildOf(avatarRoot.transform))
-            {
-                fallbackGo.SetActive(!playModePreview);
-            }
+            float dur = Mathf.Clamp(state.Options.progressBarDuration, 0.15f, 3.0f);
 
-            var locked0Clip = new AnimationClip { name = "OAS_Fallback_Prog0" };
-            var locked1Clip = new AnimationClip { name = "OAS_Fallback_Prog1" };
+            var lockedClip = new AnimationClip { name = "OAS_Fallback_Locked" };
+            var unlockAnimClip = new AnimationClip { name = "OAS_Fallback_UnlockAnim" };
             var unlockedClip = new AnimationClip { name = "OAS_Fallback_Unlocked" };
-            context.AssetSaver.SaveAsset(locked0Clip);
-            context.AssetSaver.SaveAsset(locked1Clip);
+            context.AssetSaver.SaveAsset(lockedClip);
+            context.AssetSaver.SaveAsset(unlockAnimClip);
             context.AssetSaver.SaveAsset(unlockedClip);
+
+            var clipSettings = AnimationUtility.GetAnimationClipSettings(unlockAnimClip);
+            clipSettings.loopTime = false;
+            AnimationUtility.SetAnimationClipSettings(unlockAnimClip, clipSettings);
 
             var curveOn = new AnimationCurve(new Keyframe(0f, 1f), new Keyframe(1f / 60f, 1f));
             var curveOff = new AnimationCurve(new Keyframe(0f, 0f), new Keyframe(1f / 60f, 0f));
+            var curveOffDur = new AnimationCurve(new Keyframe(0f, 0f), new Keyframe(dur, 0f));
+            var curveOnDur = new AnimationCurve(new Keyframe(0f, 1f), new Keyframe(dur, 1f));
+            var curveProgressFill = AnimationCurve.EaseInOut(0f, 0f, dur, 1f);
 
-            // Toggle real protected renderers OFF while locked, ON when unlocked
+            // Toggle real protected renderers OFF while locked/unlocking, ON when unlocked
             foreach (var r in state.ProtectedRenderers)
             {
                 if (r == null) continue;
                 string rel = AnimationUtility.CalculateTransformPath(r.transform, avatarRoot.transform);
                 var b = EditorCurveBinding.FloatCurve(rel, typeof(GameObject), "m_IsActive");
-                AnimationUtility.SetEditorCurve(locked0Clip, b, curveOff);
-                AnimationUtility.SetEditorCurve(locked1Clip, b, curveOff);
+                AnimationUtility.SetEditorCurve(lockedClip, b, curveOff);
+                AnimationUtility.SetEditorCurve(unlockAnimClip, b, curveOffDur);
                 AnimationUtility.SetEditorCurve(unlockedClip, b, curveOn);
             }
 
-            if (fallbackGo != null && fallbackGo.transform.IsChildOf(avatarRoot.transform))
-            {
-                string rel = AnimationUtility.CalculateTransformPath(fallbackGo.transform, avatarRoot.transform);
-                var b = EditorCurveBinding.FloatCurve(rel, typeof(GameObject), "m_IsActive");
-                AnimationUtility.SetEditorCurve(locked0Clip, b, curveOn);
-                AnimationUtility.SetEditorCurve(locked1Clip, b, curveOn);
-                AnimationUtility.SetEditorCurve(unlockedClip, b, curveOff);
-            }
+            // Toggle ALL fallback renderers (safe even after Modular Avatar merges bones!)
+            BindFallbackRendererCurves(lockedClip, unlockAnimClip, unlockedClip, avatarRoot, state, dur, playModePreview);
 
             if (progRenderer != null && progRenderer.transform.IsChildOf(avatarRoot.transform))
             {
                 string rel = AnimationUtility.CalculateTransformPath(progRenderer.transform, avatarRoot.transform);
                 var activeB = EditorCurveBinding.FloatCurve(rel, typeof(GameObject), "m_IsActive");
-                AnimationUtility.SetEditorCurve(locked0Clip, activeB, curveOn);
-                AnimationUtility.SetEditorCurve(locked1Clip, activeB, curveOn);
+                AnimationUtility.SetEditorCurve(lockedClip, activeB, curveOn);
+                AnimationUtility.SetEditorCurve(unlockAnimClip, activeB, curveOnDur);
                 AnimationUtility.SetEditorCurve(unlockedClip, activeB, curveOff);
 
                 var progB = EditorCurveBinding.FloatCurve(rel, progRenderer.GetType(), "material._OasProgress");
-                AnimationUtility.SetEditorCurve(locked0Clip, progB, curveOff);
-                AnimationUtility.SetEditorCurve(locked1Clip, progB, curveOn);
+                AnimationUtility.SetEditorCurve(lockedClip, progB, curveOff);
+                AnimationUtility.SetEditorCurve(unlockAnimClip, progB, curveProgressFill);
                 AnimationUtility.SetEditorCurve(unlockedClip, progB, curveOn);
             }
 
-            var progTree = new BlendTree
-            {
-                name = "OAS_Progress1D",
-                blendType = BlendTreeType.Simple1D,
-                blendParameter = progParamName,
-                useAutomaticThresholds = false
-            };
-            context.AssetSaver.SaveAsset(progTree);
-            progTree.children = new[]
-            {
-                new ChildMotion { motion = locked0Clip, threshold = 0.0f, timeScale = 1.0f },
-                new ChildMotion { motion = locked1Clip, threshold = 1.0f, timeScale = 1.0f }
-            };
-
             var sm = new AnimatorStateMachine { name = "OAS_FallbackPresentation" };
             context.AssetSaver.SaveAsset(sm);
-            var lockedState = sm.AddState("LockedOrLoading");
+
+            var lockedState = sm.AddState("Locked");
             context.AssetSaver.SaveAsset(lockedState);
-            lockedState.motion = progTree;
+            lockedState.motion = lockedClip;
             lockedState.writeDefaultValues = false;
+
+            var unlockingState = sm.AddState("Unlocking");
+            context.AssetSaver.SaveAsset(unlockingState);
+            unlockingState.motion = unlockAnimClip;
+            unlockingState.writeDefaultValues = false;
 
             var unlockedState = sm.AddState("Unlocked");
             context.AssetSaver.SaveAsset(unlockedState);
             unlockedState.motion = unlockedClip;
             unlockedState.writeDefaultValues = false;
+
             sm.defaultState = lockedState;
 
-            var toUnlocked = lockedState.AddTransition(unlockedState);
-            context.AssetSaver.SaveAsset(toUnlocked);
-            toUnlocked.hasExitTime = false;
-            toUnlocked.duration = 0f;
-            toUnlocked.canTransitionToSelf = false;
-            toUnlocked.AddCondition(AnimatorConditionMode.Greater, 0.98f, progParamName);
+            var lockedToUnlocking = lockedState.AddTransition(unlockingState);
+            context.AssetSaver.SaveAsset(lockedToUnlocking);
+            lockedToUnlocking.hasExitTime = false;
+            lockedToUnlocking.duration = 0f;
+            lockedToUnlocking.canTransitionToSelf = false;
+            lockedToUnlocking.AddCondition(AnimatorConditionMode.If, 0f, unlockBoolParamName);
 
-            var toLocked = unlockedState.AddTransition(lockedState);
-            context.AssetSaver.SaveAsset(toLocked);
-            toLocked.hasExitTime = false;
-            toLocked.duration = 0f;
-            toLocked.canTransitionToSelf = false;
-            toLocked.AddCondition(AnimatorConditionMode.Less, 0.50f, progParamName);
+            var unlockingToUnlocked = unlockingState.AddTransition(unlockedState);
+            context.AssetSaver.SaveAsset(unlockingToUnlocked);
+            unlockingToUnlocked.hasExitTime = true;
+            unlockingToUnlocked.exitTime = 1.0f;
+            unlockingToUnlocked.hasFixedDuration = true;
+            unlockingToUnlocked.duration = 0f;
+            unlockingToUnlocked.canTransitionToSelf = false;
+            unlockingToUnlocked.AddCondition(AnimatorConditionMode.If, 0f, unlockBoolParamName);
+
+            var unlockingToLocked = unlockingState.AddTransition(lockedState);
+            context.AssetSaver.SaveAsset(unlockingToLocked);
+            unlockingToLocked.hasExitTime = false;
+            unlockingToLocked.duration = 0f;
+            unlockingToLocked.canTransitionToSelf = false;
+            unlockingToLocked.AddCondition(AnimatorConditionMode.IfNot, 0f, unlockBoolParamName);
+
+            var unlockedToLocked = unlockedState.AddTransition(lockedState);
+            context.AssetSaver.SaveAsset(unlockedToLocked);
+            unlockedToLocked.hasExitTime = false;
+            unlockedToLocked.duration = 0f;
+            unlockedToLocked.canTransitionToSelf = false;
+            unlockedToLocked.AddCondition(AnimatorConditionMode.IfNot, 0f, unlockBoolParamName);
 
             fxController.AddLayer(new AnimatorControllerLayer
             {

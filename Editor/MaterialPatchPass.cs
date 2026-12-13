@@ -267,11 +267,13 @@ namespace OpenAvatarShield.Editor
             int mask = 0;
             var animProps = state.AnimatedMaterialProperties;
 
-            // Bit 0 (1): _MainTex_ST affine obfuscation (skip if animated, scrolling/rotating, or normal-mapped)
+            // Bit 0 (1): _MainTex_ST affine obfuscation (skip if animated, non-UV0, scrolling/rotating, or normal-mapped)
             bool mainStSafe = !animProps.Contains("_MainTex_ST")
                 && !animProps.Contains("_MainTex")
                 && mat.HasProperty("_MainTex")
+                && (!mat.HasProperty("_MainTex_UVMode") || Mathf.Abs(mat.GetFloat("_MainTex_UVMode")) < 0.5f)
                 && (!mat.HasProperty("_MainTex_ScrollRotate") || mat.GetVector("_MainTex_ScrollRotate") == Vector4.zero)
+                && (!mat.HasProperty("_OutlineTex_ScrollRotate") || mat.GetVector("_OutlineTex_ScrollRotate") == Vector4.zero)
                 && (!mat.HasProperty("_BumpMap") || mat.GetTexture("_BumpMap") == null);
 
             if (mainStSafe)

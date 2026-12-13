@@ -12,7 +12,7 @@
 | **离线防盗强度** | 客户端白盒混淆 | **$2^{56}$ 密码学隔离 + `avtr_` HMAC 加盐（无密钥离线不可解）** |
 | **运行时蓝图校验** | 不支持 | **支持（OSC `9001` `/avatar/change` 实时校验并参与 HMAC 派生）** |
 | **CRT / LUT 显存** | ~42 MB（12 张轮询 CRT） | **0 KB（0 CRT，0 LUT 贴图）** |
-| **同步参数预算** | 48 / 256 bits | **64 / 256 bits（`feat/async-20bit-sync` 分支支持 20 / 256 bits）** |
+| **同步参数预算** | 48 / 256 bits | **64 / 256 bits（Fallback + 进度条 65 bits；`feat/async-20bit-sync` 分支支持 20 / 256 bits）** |
 | **FX / Action 状态机** | 319 Action + 289 Driver | **1 FX 层 / 1 状态 / 0 转移 / 0 Driver** |
 | **渲染器侵入性** | 掏空 Body + 6 粒子假身 | **保留原生 `SkinnedMeshRenderer` 与 BlendShape** |
 
@@ -58,7 +58,17 @@ flowchart LR
 - **绑定姿态骨骼缩放自适应补偿**：构建期对每根骨骼计算线性矩阵 $M_b = (\text{bone.localToWorldMatrix} \cdot \text{bindpose}_b)_{3\times 3}$，对每个顶点加权合成 $A_i = \sum_k w_{ik} M_{b_k}$：
   - 若 $\det(A_i) \le 10^{-6}$（零缩放或负缩放镜像骨骼），安全跳过该顶点。
   - 在蒙皮后空间构造正交切线基 $(N_i, T_i, B_i)$，并通过 $A_i^{-1}$ 反向预补偿写入网格顶点，保证任意等比缩放（`0.01x` ~ `100x`）还原误差 $< 10^{-6}\text{ m}$；对非等比缩放骨骼按 $\|N_{\text{dir}} - N_{\text{invT}}\|$ 施加各向异性误差上限。
-- **多材质子网格守卫**：对同一渲染器内混用未适配着色器的子网格，自动跳过未适配槽位顶点（标记 `oasMeta.w = 0`），避免局部永久炸刺。
+- **多材质子网格与退化切线守卫**：对同一渲染器内混用未适配着色器的子网格，自动跳过未适配槽位顶点（标记 `oasMeta.w = 0`）；同时拒绝退化法线（`nLenSq < 1e-4`）、退化/共线切线（`tLenSq < 1e-4`）及无效切线手性（`|tangent.w| < 0.5`）的细微面部/嘴部/睫毛/眼高光顶点，并收紧 BlendShape 法线/切线增量检测阈值至 `1e-10`，防止描边与细小网格出现局部炸刺。
+
+---
+
+## 3.1 1-bit Bool 内置进度条与替代模型骨骼合并（`FallbackPreparePass`）
+
+- **1-bit Bool 触发内置进度条动画**：在 `FallbackAndProgressBar` 模式下，使用单个 1-bit 同步 Bool（`<prefix>Unlock`）取代旧版 8-bit Float，Sync64 总同步预算由 72 bits 降至 **65 / 256 bits**（省 7 bits）。`OAS_FallbackPresentation` 状态机采用 3 状态（`Locked -> Unlocking -> Unlocked`）：收到 `Unlock = true` 后播放内置非循环动画 `OAS_Fallback_UnlockAnim`（时长 `progressBarDuration` 可配，平滑驱动 `material._OasProgress` 从 `0 -> 1`），播完通过 `hasExitTime = true, exitTime = 1.0` 自动切入 `Unlocked` 隐藏替代模型与进度条；若途中 `Unlock = false` 则零延迟切回 `Locked`。
+- **Modular Avatar Merge Armature 自动骨骼合并**：`FallbackPreparePass` 在 `BuildPhase.Transforming` 且 `.BeforePlugin("nadena.dev.modular-avatar")` 运行。对于含 `SkinnedMeshRenderer` 的完整人形替代模型（如 VRC 默认机器人或自定义人形 Prefab）：
+  1. 先于清理 `Animator` 前提取 Humanoid 骨骼映射，并通过 `AlignFallbackHierarchyToHost` 自动对齐骨骼名称及缺失的中间骨骼（如 `UpperChest`）；
+  2. 检测到 Modular Avatar 时通过反射挂载 `ModularAvatarMergeArmature` 合并到宿主 Armature/Hips（零硬编译依赖）；未安装 MA 时自动回退到内置 `MergeFallbackArmatureNative` 重绑 `bones`/`bindposes`；
+  3. 在合并前将全部替代模型 `Renderer` 注册到 `ExcludedRenderers` 与 `FallbackRenderers`，保证即便 MA 将挂在骨骼上的渲染器移入宿主 Armature，也绝不会被误打乱且在解锁时全部正确隐藏。
 
 ---
 
@@ -66,7 +76,7 @@ flowchart LR
 
 1. **0-CRT 16×16 Feistel 贴图加密（`TextureScramblePass` + `OpenAvatarShieldTex.hlsl`）**：
    - 使用 4 轮 8-bit 平衡 Feistel 双射洗牌 `16×16` 图块 + 每块 6 向 RGB 通道置乱 + GPU `LIL_SAMPLE_2D_GRAD` / `tex2Dgrad` 半像素钳位采样（零 CRT、零接缝）。
-   - **槽位隔离（`isolateMainTexSlot`）**：将加密主贴图放入 `_OasMainTex`，原版 `_MainTex` 槽位仅放 16×16 占位噪点图；64 倍数尺寸贴图自动使用 `DXT5` 压缩（4×4 压缩块与 16×16 Feistel 块边界严格对齐，避免 4 倍显存膨胀）。
+   - **槽位隔离（`isolateMainTexSlot`）**：对不透明材质，将加密主贴图放入 `_OasMainTex`，原版 `_MainTex` 槽位仅放 16×16 占位噪点图；对 Cutout/Transparent 等含 Alpha 镂空的材质，自动为 `_MainTex` 生成「随机噪点 RGB + 真实 Alpha」防回退占位图，既不泄露任何 RGB 贴图内容，又保证 lilToon 的 Outline / ShadowCaster Pass 裁剪轮廓完全正确。64 倍数尺寸贴图自动使用 `DXT5` 压缩（4×4 压缩块与 16×16 Feistel 块边界严格对齐，避免 4 倍显存膨胀）。
 2. **UV0 顶点域可逆加密（`encryptMeshUv0`）**：
    - 使用 16 轮 XTEA（域分离常量 `0x55AA33` / `0xAA55CC`）为每个受保护顶点生成 `[-0.5, +0.5]` 偏移，CPU 端加到 `uv0`，GPU 端在顶点着色器减去并同步更新 `uvMain -= delta * _MainTex_ST.xy`。倒回原版着色器后 UV 彻底碎裂。
 3. **静态材质参数可逆混淆（`obfuscateMaterialParams`）**：
@@ -87,7 +97,7 @@ flowchart LR
 
 ```bash
 python3 Tests~/verify_osc_dual_symmetric.py   # 密钥库 + avtr_ 加盐 + UDP OSC + XTEA/LBS/骨骼缩放补偿 + 静态校验
-python3 Tests~/verify_liltoon_adapter.py      # lilToon v1.1 无损附带宏 + UV3/UV4 校验
+python3 Tests~/verify_liltoon_adapter.py      # lilToon v1.2 无损附带宏 + 描边修复 + UV3/UV4 校验
 python3 Tests~/verify_features.py             # Feistel 贴图 + UV0/材质防回退 + 棍木混淆 + isFriend + UI/EXE 工具链校验
 ```
 

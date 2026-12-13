@@ -44,8 +44,10 @@ namespace OpenAvatarShield.Editor
                         lockedMode = src.lockedMode,
                         fallbackReplacementObject = src.fallbackReplacementObject,
                         useDefaultVrcRobotFallback = src.useDefaultVrcRobotFallback,
+                        autoMergeFallbackArmature = src.autoMergeFallbackArmature,
                         autoCreateProgressBar = src.autoCreateProgressBar,
                         customProgressBarRenderer = src.customProgressBarRenderer,
+                        progressBarDuration = src.progressBarDuration,
                         progressBarLocalOffset = src.progressBarLocalOffset,
                         progressBarSize = src.progressBarSize,
                         bindBlueprintId = src.bindBlueprintId,
@@ -95,6 +97,7 @@ namespace OpenAvatarShield.Editor
                             foreach (var r in fb.GetComponentsInChildren<Renderer>(true))
                             {
                                 state.ExcludedRenderers.Add(r);
+                                state.FallbackRenderers.Add(r);
                             }
                         }
                         else if (!isAsset)
@@ -154,6 +157,10 @@ namespace OpenAvatarShield.Editor
                     UnityEngine.Object.DestroyImmediate(config);
                 });
 
+            InPhase(BuildPhase.Transforming)
+                .BeforePlugin("nadena.dev.modular-avatar")
+                .Run(FallbackPreparePass.Instance);
+
             InPhase(BuildPhase.Optimizing)
                 .AfterPlugin("net.rs64.tex-trans-tool")
                 .AfterPlugin("com.anatawa12.avatar-optimizer")
@@ -179,7 +186,7 @@ namespace OpenAvatarShield.Editor
                     int syncBits = 0;
                     if (state.Options.injectFxLayer && state.ProtectedRenderers.Count > 0)
                     {
-                        syncBits = state.Options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? 72 : 64;
+                        syncBits = state.Options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? 65 : 64;
                     }
 
                     string memeSummary = state.Options.enableMemeNameObfuscation

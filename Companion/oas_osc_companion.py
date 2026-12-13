@@ -630,13 +630,13 @@ class OscCompanionDaemon:
             pkt = encode_osc_message(addr, float(val) / 127.0)
             self._send_sock.sendto(pkt, (self.send_host, self.send_port))
 
-    def send_progress(self, param_prefix: str, value: float) -> None:
-        clamped = max(0.0, min(1.0, float(value)))
-        self.current_progress = clamped
+    def send_unlock(self, param_prefix: str, unlocked: bool) -> None:
+        flag = bool(unlocked)
+        self.current_progress = 1.0 if flag else 0.0
         if self._send_sock is None:
             return
-        addr = f"/avatar/parameters/{param_prefix}Prog"
-        pkt = encode_osc_message(addr, clamped)
+        addr = f"/avatar/parameters/{param_prefix}Unlock"
+        pkt = encode_osc_message(addr, flag)
         self._send_sock.sendto(pkt, (self.send_host, self.send_port))
 
     @staticmethod
@@ -657,7 +657,7 @@ class OscCompanionDaemon:
                 self.is_unlocked = False
                 self.locked_by_friend_guard = False
                 if prev_prefix:
-                    self.send_progress(prev_prefix, 0.0)
+                    self.send_unlock(prev_prefix, False)
                     self.send_limbs(prev_prefix, [0] * 8)
                 self._log(f"[OAS-OSC] Unauthorized/unknown avatar '{blueprint_id}' -> key NOT sent (locked).", "warn")
                 return False
@@ -676,26 +676,18 @@ class OscCompanionDaemon:
             ):
                 self.is_unlocked = False
                 self.locked_by_friend_guard = True
-                self.send_progress(prefix, 0.0)
+                self.send_unlock(prefix, False)
                 self.send_limbs(prefix, [0] * 8)
                 self._log(f"[OAS-OSC] Friend Guard active: non-friend in room -> keeping '{blueprint_id}' locked.", "warn")
                 return False
 
             self.locked_by_friend_guard = False
             self.send_limbs(prefix, limbs)
-
-            if self.progress_duration > 0.0 and self.progress_steps > 1:
-                step_dt = self.progress_duration / self.progress_steps
-                for s in range(1, self.progress_steps + 1):
-                    self.send_progress(prefix, s / float(self.progress_steps))
-                    if s < self.progress_steps:
-                        time.sleep(step_dt)
-            else:
-                self.send_progress(prefix, 1.0)
+            self.send_unlock(prefix, True)
 
             self.is_unlocked = True
             self._log(
-                f"[OAS-OSC] Verified '{blueprint_id}' -> sent /avatar/parameters/{prefix}0..7 = {limbs} + Prog=1.0.",
+                f"[OAS-OSC] Verified '{blueprint_id}' -> sent /avatar/parameters/{prefix}0..7 = {limbs} + Unlock=True (1-bit Bool).",
                 "ok",
             )
             return True
@@ -707,9 +699,9 @@ class OscCompanionDaemon:
             self.is_unlocked = False
             self.current_progress = 0.0
             if prefix:
-                self.send_progress(prefix, 0.0)
+                self.send_unlock(prefix, False)
                 self.send_limbs(prefix, [0] * 8)
-                self._log(f"[OAS-OSC] Locked '{bp}' ({reason}) -> sent Prog=0.0 & 8x 0.0 to '{prefix}*'.", "warn")
+                self._log(f"[OAS-OSC] Locked '{bp}' ({reason}) -> sent Unlock=False & 8x 0.0 to '{prefix}*'.", "warn")
 
     def evaluate_room_policy(self) -> None:
         if not self.friend_only_auto_lock or self.room_watcher is None:
@@ -786,7 +778,7 @@ class OscCompanionDaemon:
                     entry = self.keys_by_blueprint.get(self.active_blueprint)
                     if entry is not None:
                         self.send_limbs(self.active_prefix, self._resolve_wire_limbs(entry, self.active_blueprint))
-                        self.send_progress(self.active_prefix, 1.0)
+                        self.send_unlock(self.active_prefix, True)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -845,7 +837,7 @@ def main(argv: list[str] | None = None) -> int:
             if entry is None:
                 print(f"Blueprint '{args.lock}' not found in vault.", file=sys.stderr)
                 return 1
-            daemon.send_progress(entry["param_prefix"], 0.0)
+            daemon.send_unlock(entry["param_prefix"], False)
             daemon.send_limbs(entry["param_prefix"], [0] * 8)
             print(f"Locked '{args.lock}'.")
             return 0

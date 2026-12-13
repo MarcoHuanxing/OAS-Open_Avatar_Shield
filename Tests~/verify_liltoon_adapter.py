@@ -76,7 +76,7 @@ def test_repo_hlsl_and_cs_hooks() -> None:
     v2._check_balanced_braces(adapter_path)
     adapter_cs = adapter_path.read_text(encoding="utf-8")
     assert "Hidden/lilToonCutoutOutline" in adapter_cs
-    assert "OAS_LILTOON_GEN_1_1" in adapter_cs
+    assert "OAS_LILTOON_GEN_1_2" in adapter_cs
     assert "lilCustomShaderDatas.lilblock" in adapter_cs
     assert "lilCustomShaderProperties.lilblock" in adapter_cs
     assert "lilCustomShaderInsert.lilblock" in adapter_cs
@@ -104,6 +104,22 @@ def test_repo_hlsl_and_cs_hooks() -> None:
     assert "OasOscComputeFeistelUv" in adapter_cs
     assert "OasOscDecryptColor" in adapter_cs
     assert "OasOscDecryptMainUv" in adapter_cs
+    # Ensure uvMain _MainTex_ST decryption lives in LIL_CUSTOM_VERTEX_OS (not duplicated in OVERRIDE_MAIN)
+    v_os_idx = adapter_cs.index("#define LIL_CUSTOM_VERTEX_OS")
+    ov_main_idx = adapter_cs.index("#define OVERRIDE_MAIN")
+    dec_uv_idx = adapter_cs.index("OasOscDecryptMainUv")
+    assert v_os_idx < dec_uv_idx < ov_main_idx, "OasOscDecryptMainUv must run in LIL_CUSTOM_VERTEX_OS before Outline/ShadowCaster"
+    assert "fd.uvMain = OasOscDecryptMainUv" not in adapter_cs, "Duplicate fragment OasOscDecryptMainUv should be removed"
+
+    tsp_cs = (REPO_ROOT / "Editor/TextureScramblePass.cs").read_text(encoding="utf-8")
+    assert "IsAlphaCutoutOrTransparentMaterial" in tsp_cs
+    assert "HasMeaningfulAlpha" in tsp_cs
+    assert "CreateAlphaPreservingDecoyTexture" in tsp_cs
+
+    msp_cs = (REPO_ROOT / "Editor/MeshScramblePass.cs").read_text(encoding="utf-8")
+    assert "Mathf.Abs(rawT.w) < 0.5f" in msp_cs
+    assert "tLenSq < 1e-4f" in msp_cs
+    assert "nLenSq < 1e-4f" in msp_cs
     assert 'passSource.Contains("custom.hlsl")' in adapter_cs
     assert 'passSource.Contains("custom_insert.hlsl")' in adapter_cs
     assert '!passSource.Contains("OasOscDecryptVertexWithParams")' not in adapter_cs

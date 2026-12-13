@@ -11,7 +11,7 @@ namespace OpenAvatarShield.Editor.Inspector
         private static readonly string[] LockedModeLabels =
         {
             "崩碎网格态（未解锁显示打乱刺猬 · 0 额外同步比特）",
-            "替代模型 + 浮动进度条（未解锁隐藏真身 · +8 同步比特）"
+            "替代模型 + 浮动进度条（未解锁隐藏真身 · 仅 +1 同步比特，内置进度动画）"
         };
 
         private bool _foldCore = true;
@@ -71,7 +71,7 @@ namespace OpenAvatarShield.Editor.Inspector
 
             // ---- Live Status Box ----
             int syncBits = config.options.injectFxLayer
-                ? (config.options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? 72 : 64)
+                ? (config.options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? 65 : 64)
                 : 0;
             bool hasOfficialAvtr = XteaCipher.IsOfficialBlueprintId(bpId);
             string avtrSaltText = !config.options.bindBlueprintSalt
@@ -252,6 +252,7 @@ namespace OpenAvatarShield.Editor.Inspector
                     EditorGUI.indentLevel++;
                     DrawProp(opt, "fallbackReplacementObject", "替代模型对象（可选）", "可拖入 Avatar 下的子物体，或直接拖入 Project 里的 Prefab/FBX；替代模型会自动排除，绝不打乱网格。");
                     DrawProp(opt, "useDefaultVrcRobotFallback", "未指定时默认使用 VRC 机器人", "替代模型留空时，自动加载 VRChat SDK 内置默认机器人（若未导入示例包则生成内置简化机器人），且自动排除网格打乱。");
+                    DrawProp(opt, "autoMergeFallbackArmature", "自动合并替代模型骨骼（MA Merge Armature）", "当替代模型为完整人形骨架（如 VRC 默认机器人或人形 Prefab）时，自动通过 Modular Avatar Merge Armature 合并骨骼（未安装 MA 时自动使用内置 Humanoid 骨骼合并）。");
 
                     if (config.options.fallbackReplacementObject != null)
                     {
@@ -268,8 +269,17 @@ namespace OpenAvatarShield.Editor.Inspector
                         EditorGUILayout.HelpBox(robotHint, MessageType.Info);
                     }
 
-                    DrawProp(opt, "autoCreateProgressBar", "自动生成头顶进度条", "自动在模型上方生成一个发光解密进度条，解锁时平滑推满 0%→100%。");
+                    if (config.options.autoMergeFallbackArmature)
+                    {
+                        string maHint = FallbackRobotBuilder.IsModularAvatarInstalled()
+                            ? "骨骼合并：已检测到 Modular Avatar，将在 Transforming 阶段自动对齐人形骨骼名并挂载 MA Merge Armature。"
+                            : "骨骼合并：未检测到 Modular Avatar，构建时将自动使用内置 Humanoid 骨骼合并绑定替代模型。";
+                        EditorGUILayout.HelpBox(maHint, MessageType.Info);
+                    }
+
+                    DrawProp(opt, "autoCreateProgressBar", "自动生成头顶进度条", "自动在模型上方生成一个发光解密进度条，收到 1-bit Bool 解锁信号后由内置动画平滑推满 0%→100%。");
                     DrawProp(opt, "customProgressBarRenderer", "自定义进度条渲染器", "可选：拖入你自己的带 _OasProgress 材质的渲染器以替代默认进度条。");
+                    DrawProp(opt, "progressBarDuration", "进度条动画时长（秒）", "收到 1-bit Unlock Bool 后内置进度条从 0% 推满 100% 再切换真身的时长。");
                     if (config.options.autoCreateProgressBar && config.options.customProgressBarRenderer == null)
                     {
                         DrawProp(opt, "progressBarLocalOffset", "进度条相对位置", "自动生成进度条相对 Avatar 根节点的局部偏移（米）。");

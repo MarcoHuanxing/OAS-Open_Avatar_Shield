@@ -177,22 +177,22 @@ def test_isfriend_room_guard_and_progress_ramp() -> None:
             tx.sendto(osc.encode_osc_message("/avatar/change", bp), ("127.0.0.1", listen_port))
             tx.close()
 
-            prog_values = []
+            unlock_values = []
             seen_limbs = {}
             deadline = time.time() + 1.5
-            while time.time() < deadline and (len(seen_limbs) < 8 or (not prog_values or prog_values[-1] < 0.99)):
+            while time.time() < deadline and (len(seen_limbs) < 8 or not unlock_values):
                 try:
                     data, _ = mock_vrc.recvfrom(4096)
                 except socket.timeout:
                     break
                 for addr, args in osc.decode_osc_packet(data):
-                    if addr == "/avatar/parameters/OAS_K_Prog":
-                        prog_values.append(args[0])
+                    if addr == "/avatar/parameters/OAS_K_Unlock":
+                        unlock_values.append(args[0])
                     elif addr.startswith("/avatar/parameters/OAS_K_"):
                         seen_limbs[addr] = args[0]
 
             assert len(seen_limbs) == 8 and daemon.is_unlocked
-            assert len(prog_values) == 5 and prog_values[0] < prog_values[-1] and abs(prog_values[-1] - 1.0) < 1e-5
+            assert unlock_values and unlock_values[-1] is True
 
             watcher.ingest_line("2026.12.10 20:01:00 Log - [Behaviour] OnPlayerJoined RandomEve (usr_stranger_999)")
             assert watcher.has_non_friends() and not daemon.is_unlocked and daemon.locked_by_friend_guard
@@ -206,7 +206,7 @@ def test_isfriend_room_guard_and_progress_ramp() -> None:
                     break
                 for addr, args in osc.decode_osc_packet(data):
                     locked_pkts[addr] = args[0]
-            assert locked_pkts.get("/avatar/parameters/OAS_K_Prog") == 0.0
+            assert locked_pkts.get("/avatar/parameters/OAS_K_Unlock") is False
             assert all(locked_pkts.get(f"/avatar/parameters/OAS_K_{i}") == 0.0 for i in range(8))
 
             watcher.ingest_line("2026.12.10 20:02:00 Log - [Behaviour] OnPlayerLeft RandomEve (usr_stranger_999)")
@@ -215,7 +215,7 @@ def test_isfriend_room_guard_and_progress_ramp() -> None:
             daemon.stop()
             mock_vrc.close()
 
-    print("[PASS] Test 2 (isFriend + VrcLogRoomWatcher + Progress Ramp UDP): friend stay/stranger lock/leave unlock verified")
+    print("[PASS] Test 2 (isFriend + VrcLogRoomWatcher + 1-bit Unlock Bool UDP): friend stay/stranger lock/leave unlock verified")
 
 
 # ---------------------------------------------------------------------------
@@ -289,6 +289,12 @@ def test_static_repo_cleanliness() -> None:
 
     fb_cs = (REPO_ROOT / "Editor/FallbackRobotBuilder.cs").read_text(encoding="utf-8")
     assert "FindVrcDefaultRobotAssetPath" in fb_cs and "PrepareFallbackObject" in fb_cs
+    assert "ModularAvatarMergeArmature" in fb_cs and "AlignFallbackHierarchyToHost" in fb_cs and "MergeFallbackArmatureNative" in fb_cs
+    assert (REPO_ROOT / "Editor/FallbackPreparePass.cs").is_file()
+    plugin_cs = (REPO_ROOT / "Editor/AvatarShieldPlugin.cs").read_text(encoding="utf-8")
+    assert 'BeforePlugin("nadena.dev.modular-avatar")' in plugin_cs and "FallbackPreparePass" in plugin_cs
+    akp_cs = (REPO_ROOT / "Editor/AnimatorKeyPass.cs").read_text(encoding="utf-8")
+    assert "OAS_Fallback_UnlockAnim" in akp_cs and "loopTime = false" in akp_cs and "FallbackRenderers" in akp_cs
     msp_cs = (REPO_ROOT / "Editor/MeshScramblePass.cs").read_text(encoding="utf-8")
     assert "FallbackRobotBuilder.PrepareFallbackObject" in msp_cs and "IsExcludedRenderer" in msp_cs
 

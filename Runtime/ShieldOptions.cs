@@ -12,7 +12,7 @@ namespace OpenAvatarShield.Runtime
 
         /// <summary>
         /// Hide real avatar renderers while locked and display a fallback stand-in object
-        /// plus a world-space unlock progress bar driven by OSC (+8 sync bits for _OasProgress).
+        /// plus a world-space unlock progress bar driven by a 1-bit Bool internal animation clip (+1 sync bit).
         /// </summary>
         FallbackAndProgressBar = 1
     }
@@ -37,11 +37,18 @@ namespace OpenAvatarShield.Runtime
         [Tooltip("When lockedMode = FallbackAndProgressBar and fallbackReplacementObject is empty, automatically use VRChat SDK's default Robot (or a built-in procedural mini robot). Always excluded from mesh scrambling.")]
         public bool useDefaultVrcRobotFallback = true;
 
+        [Tooltip("Automatically merge rigged fallback model bones (e.g. VRC default Robot or Humanoid prefab) using Modular Avatar Merge Armature (or built-in Humanoid merger if MA is not installed).")]
+        public bool autoMergeFallbackArmature = true;
+
         [Tooltip("Automatically create a floating procedural progress bar quad above the avatar when lockedMode = FallbackAndProgressBar.")]
         public bool autoCreateProgressBar = true;
 
         [Tooltip("Optional custom Renderer with material._OasProgress to use instead of the auto-created progress bar quad.")]
         public Renderer customProgressBarRenderer = null;
+
+        [Range(0.15f, 3.0f)]
+        [Tooltip("Duration in seconds for the internal unlock progress bar animation clip (triggered by a 1-bit Bool).")]
+        public float progressBarDuration = 0.6f;
 
         [Tooltip("Local offset (meters) of the auto-created progress bar relative to the Avatar root.")]
         public Vector3 progressBarLocalOffset = new Vector3(0f, 1.95f, 0f);

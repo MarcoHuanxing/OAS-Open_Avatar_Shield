@@ -135,6 +135,13 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
 
                 o.pos = UnityObjectToClipPos(v.vertex);
                 o.uv = TRANSFORM_TEX(decUv, _MainTex);
+                if (fmod(floor(_OasMatObfuscated + 0.5), 2.0) >= 0.5)
+                {
+                    o.uv = OasOscDecryptMainUv(
+                        o.uv,
+                        _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,
+                        _OasSaltLo, _OasSaltHi);
+                }
                 o.worldN = UnityObjectToWorldNormal(v.normal);
                 o.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
                 o.shAmb = ShadeSH9(float4(o.worldN, 1.0));
@@ -155,13 +162,6 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
                 }
 
                 float2 mainUv = i.uv;
-                if (fmod(floor(_OasMatObfuscated + 0.5), 2.0) >= 0.5)
-                {
-                    mainUv = OasOscDecryptMainUv(
-                        mainUv,
-                        _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,
-                        _OasSaltLo, _OasSaltHi);
-                }
 
                 fixed4 texSample = (_OasTexEncrypted > 0.5)
                     ? OasSampleEncryptedTex2D(
@@ -272,6 +272,13 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
 
                 o.pos = UnityObjectToClipPos(v.vertex);
                 o.uv = TRANSFORM_TEX(decUv, _MainTex);
+                if (fmod(floor(_OasMatObfuscated + 0.5), 2.0) >= 0.5)
+                {
+                    o.uv = OasOscDecryptMainUv(
+                        o.uv,
+                        _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,
+                        _OasSaltLo, _OasSaltHi);
+                }
                 o.worldN = UnityObjectToWorldNormal(v.normal);
                 o.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
                 TRANSFER_VERTEX_TO_FRAGMENT(o);
@@ -282,13 +289,6 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
             fixed4 frag(v2f i) : SV_Target
             {
                 float2 mainUv = i.uv;
-                if (fmod(floor(_OasMatObfuscated + 0.5), 2.0) >= 0.5)
-                {
-                    mainUv = OasOscDecryptMainUv(
-                        mainUv,
-                        _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,
-                        _OasSaltLo, _OasSaltHi);
-                }
 
                 fixed4 texSample = (_OasTexEncrypted > 0.5)
                     ? OasSampleEncryptedTex2D(

@@ -29,8 +29,12 @@ namespace OpenAvatarShield.Editor
         public string VaultSavedPath { get; set; }
         public GameObject ActiveFallbackObject { get; set; }
         public GameObject AutoCreatedProgressBarObject { get; set; }
+        public bool FallbackPrepared { get; set; }
+        public bool FallbackArmatureMerged { get; set; }
+        public string FallbackMergeMode { get; set; }
 
         public HashSet<Renderer> ExcludedRenderers { get; } = new HashSet<Renderer>();
+        public HashSet<Renderer> FallbackRenderers { get; } = new HashSet<Renderer>();
         public HashSet<Renderer> ProtectedRenderers { get; } = new HashSet<Renderer>();
         public HashSet<Renderer> UvEncryptedRenderers { get; } = new HashSet<Renderer>();
         public Dictionary<Material, Material> ClonedMaterials { get; } = new Dictionary<Material, Material>();

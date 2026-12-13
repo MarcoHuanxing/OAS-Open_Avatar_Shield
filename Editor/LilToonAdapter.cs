@@ -17,7 +17,7 @@ namespace OpenAvatarShield.Editor
     internal static class LilToonAdapter
     {
         public const string GeneratedRootAssetDir = "Assets/OpenAvatarShield_Generated/lilToon";
-        public const string GeneratorVersionMarker = "OAS_LILTOON_GEN_1_1";
+        public const string GeneratorVersionMarker = "OAS_LILTOON_GEN_1_2";
 
         private static readonly string[] RequiredCompanionProperties =
         {
@@ -736,10 +736,9 @@ namespace OpenAvatarShield.Editor
                 "    TEXTURE2D(_OasMainTex);\n" +
                 "\n" +
                 "#define LIL_CUSTOM_VERTEX_OS \\\n" +
-                "    { float3 _oasPos = positionOS.xyz; float4 _oasMeta = float4(input.uv3, input.uv4); OasOscDecryptVertexWithParams(_oasPos, input.normalOS, input.tangentOS, _oasMeta, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi, _OasAmplitudeScale); positionOS.xyz = _oasPos; OAS_SYNC_INPUT_POS(_oasPos); if (_OasUvEncrypted > 0.5) { float2 _oasUvDelta = OasOscComputeUv0Delta(_oasMeta, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi); input.uv0 -= _oasUvDelta; uvMain -= _oasUvDelta * _MainTex_ST.xy; } }\n" +
+                "    { float3 _oasPos = positionOS.xyz; float4 _oasMeta = float4(input.uv3, input.uv4); OasOscDecryptVertexWithParams(_oasPos, input.normalOS, input.tangentOS, _oasMeta, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi, _OasAmplitudeScale); positionOS.xyz = _oasPos; OAS_SYNC_INPUT_POS(_oasPos); if (_OasUvEncrypted > 0.5) { float2 _oasUvDelta = OasOscComputeUv0Delta(_oasMeta, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi); input.uv0 -= _oasUvDelta; uvMain -= _oasUvDelta * _MainTex_ST.xy; } if (fmod(floor(_OasMatObfuscated + 0.5), 2.0) >= 0.5) { uvMain = OasOscDecryptMainUv(uvMain, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi); } }\n" +
                 "\n" +
                 "#define OVERRIDE_MAIN \\\n" +
-                "    if (fmod(floor(_OasMatObfuscated + 0.5), 2.0) >= 0.5) { fd.uvMain = OasOscDecryptMainUv(fd.uvMain, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi); } \\\n" +
                 "    if (_OasTexEncrypted > 0.5) { float2 _oasDx = ddx(fd.uvMain); float2 _oasDy = ddy(fd.uvMain); uint _oasPerm = 0u; float2 _oasDstUv = OasOscComputeFeistelUv(fd.uvMain, _OasMainTex_TexelSize, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi, _oasPerm); float4 _oasEnc = LIL_SAMPLE_2D_GRAD(_OasMainTex, sampler_MainTex, _oasDstUv, _oasDx, _oasDy); fd.col = float4(OasUnpermuteRgb3(_oasEnc.rgb, _oasPerm), _oasEnc.a); } \\\n" +
                 "    else { LIL_GET_MAIN_TEX } \\\n" +
                 "    LIL_APPLY_MAIN_TONECORRECTION \\\n" +

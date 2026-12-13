@@ -27,9 +27,12 @@ namespace OpenAvatarShield.Editor
                 return;
             }
 
-            // Prepare fallback stand-in model (VRC default Robot / prefab / scene child) AFTER AAO/MA/TTT
-            // and register ALL its Renderers as excluded BEFORE scrambling any meshes!
-            FallbackRobotBuilder.PrepareFallbackObject(context, state);
+            // Fallback stand-in model is normally prepared in BuildPhase.Transforming (before Modular Avatar);
+            // keep a guarded safety call here in case an alternate pipeline invoked MeshScramblePass directly.
+            if (!state.FallbackPrepared)
+            {
+                FallbackRobotBuilder.PrepareFallbackObject(context, state);
+            }
 
             var options = state.Options;
             int uvChannel = Mathf.Clamp(options.metadataUvChannel, 2, 7);
@@ -487,6 +490,27 @@ namespace OpenAvatarShield.Editor
             int skippedDegenerateCount = 0;
             float maxMeshDisplacement = 0f;
 
+            Vector3 rawN;
+            List<Vector4> existingUv3 = new List<Vector4>();
+            mesh.GetUVs(uvChannel, existingUv3);
+            if (existingUv3.Count == vertCount)
+            {
+                bool hasNonZeroUv3 = false;
+                for (int u = 0; u < vertCount; u++)
+                {
+                    if (existingUv3[u].sqrMagnitude > 1e-8f)
+                    {
+                        hasNonZeroUv3 = true;
+                        break;
+                    }
+                }
+                if (hasNonZeroUv3)
+                {
+                    Debug.LogWarning(
+                        $"[OpenAvatarShield] 网格 '{srcMesh.name}' 在 UV{uvChannel} 通道已有非零数据，写入解密元数据将覆盖该通道（若材质依赖 UV{uvChannel} 描边向量或遮罩，请留意）。");
+                }
+            }
+
             for (int i = 0; i < vertCount; i++)
             {
                 if (allowedVerts != null && !allowedVerts[i])
@@ -504,9 +528,9 @@ namespace OpenAvatarShield.Editor
                     anyUvEncrypted = true;
                 }
 
-                Vector3 rawN = normals[i];
+                rawN = normals[i];
                 float nLenSq = rawN.sqrMagnitude;
-                if (nLenSq < 1e-10f || hasBsNormalOrTangentDelta[i] || !hasTangents)
+                if (nLenSq < 1e-4f || hasBsNormalOrTangentDelta[i] || !hasTangents)
                 {
                     uvMeta.Add(new Vector4(nonce0, 0f, nonce1, 1f));
                     uvSplitSecond.Add(new Vector2(nonce1, 1f));
@@ -514,6 +538,13 @@ namespace OpenAvatarShield.Editor
                 }
 
                 Vector4 rawT = tangents[i];
+                if (Mathf.Abs(rawT.w) < 0.5f)
+                {
+                    skippedDegenerateCount++;
+                    uvMeta.Add(new Vector4(nonce0, 0f, nonce1, 1f));
+                    uvSplitSecond.Add(new Vector2(nonce1, 1f));
+                    continue;
+                }
                 Vector3 tRawXyz = new Vector3(rawT.x, rawT.y, rawT.z);
                 float handedness = rawT.w < 0f ? -1f : 1f;
 
@@ -548,7 +579,7 @@ namespace OpenAvatarShield.Editor
 
                     Vector3 nDirect = skinA.MultiplyVector(rawN);
                     Vector3 nInvT = invTransA.MultiplyVector(rawN);
-                    if (nDirect.sqrMagnitude < 1e-10f || nInvT.sqrMagnitude < 1e-10f)
+                    if (nDirect.sqrMagnitude < 1e-4f || nInvT.sqrMagnitude < 1e-4f)
                     {
                         skippedDegenerateCount++;
                         uvMeta.Add(new Vector4(nonce0, 0f, nonce1, 1f));
@@ -574,8 +605,9 @@ namespace OpenAvatarShield.Editor
                     Vector3 tDirect = skinA.MultiplyVector(tRawXyz);
                     Vector3 tProj = tDirect - N * Vector3.Dot(tDirect, N);
                     float tLenSq = tProj.sqrMagnitude;
-                    if (tLenSq < 1e-10f)
+                    if (tLenSq < 1e-4f)
                     {
+                        skippedDegenerateCount++;
                         uvMeta.Add(new Vector4(nonce0, 0f, nonce1, 1f));
                         uvSplitSecond.Add(new Vector2(nonce1, 1f));
                         continue;
@@ -590,8 +622,9 @@ namespace OpenAvatarShield.Editor
                     N = rawN / Mathf.Sqrt(nLenSq);
                     Vector3 tProj = tRawXyz - N * Vector3.Dot(tRawXyz, N);
                     float tLenSq = tProj.sqrMagnitude;
-                    if (tLenSq < 1e-10f)
+                    if (tLenSq < 1e-4f)
                     {
+                        skippedDegenerateCount++;
                         uvMeta.Add(new Vector4(nonce0, 0f, nonce1, 1f));
                         uvSplitSecond.Add(new Vector2(nonce1, 1f));
                         continue;
@@ -696,7 +729,7 @@ namespace OpenAvatarShield.Editor
                     for (int i = 0; i < vertCount; i++)
                     {
                         if (!flags[i] &&
-                            (deltaNormals[i].sqrMagnitude > 1e-8f || deltaTangents[i].sqrMagnitude > 1e-8f))
+                            (deltaNormals[i].sqrMagnitude > 1e-10f || deltaTangents[i].sqrMagnitude > 1e-10f))
                         {
                             flags[i] = true;
                         }

@@ -300,11 +300,18 @@ namespace OpenAvatarShield.Editor
             // 4. Protect any Transform referenced by an AvatarMask in reachable Playable Layer controllers
             ProtectAvatarMaskPaths(avatarRoot, protectedTransforms);
 
-            // 5. Protect fallback / progress bar subtrees completely
+            // 5. Protect fallback / progress bar subtrees completely (including renderers moved into Armature by MA)
             AddSubtreeTransforms(protectedTransforms, state.ActiveFallbackObject != null ? state.ActiveFallbackObject.transform : null);
             AddSubtreeTransforms(protectedTransforms, options.fallbackReplacementObject != null ? options.fallbackReplacementObject.transform : null);
             AddSubtreeTransforms(protectedTransforms, options.customProgressBarRenderer != null ? options.customProgressBarRenderer.transform : null);
             AddSubtreeTransforms(protectedTransforms, state.AutoCreatedProgressBarObject != null ? state.AutoCreatedProgressBarObject.transform : null);
+            foreach (var fbRenderer in state.FallbackRenderers)
+            {
+                if (fbRenderer != null)
+                {
+                    ProtectWithAncestors(protectedTransforms, fbRenderer.transform, avatarRoot.transform);
+                }
+            }
 
             // Snapshot original paths before renaming
             var allTransforms = avatarRoot.GetComponentsInChildren<Transform>(includeInactive: true);

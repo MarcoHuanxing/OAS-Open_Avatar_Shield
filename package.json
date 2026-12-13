@@ -1,8 +1,8 @@
 {
   "name": "dev.open-avatar-shield.vrc",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "displayName": "OpenAvatarShield (NDMF OSC Key-Isolated Avatar Shield)",
-  "description": "Zero-CRT, zero-LUT, non-destructive NDMF TBN mesh, UV0, material & 0-CRT Feistel texture shield powered by 56-bit OSC XTEA with local vault isolation, runtime /avatar/change blueprint verification, automatic lilToon companion adaptation, and expanded meme obfuscation.",
+  "description": "Zero-CRT, zero-LUT, non-destructive NDMF TBN mesh, material & 0-CRT Feistel texture shield powered by 56-bit OSC XTEA with local vault isolation, runtime /avatar/change blueprint verification, automatic lilToon companion adaptation, and expanded meme obfuscation.",
   "unity": "2022.3",
   "license": "MIT",
   "keywords": [

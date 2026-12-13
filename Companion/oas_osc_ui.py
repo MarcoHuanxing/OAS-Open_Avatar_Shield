@@ -276,7 +276,7 @@ def run_ctk_gui(controller: CompanionController) -> None:
     ).grid(row=0, column=0, padx=20, pady=(24, 2), sticky="w")
     ctk.CTkLabel(
         sidebar,
-        text="v1.0.0 · OSC 本地密钥解锁助手",
+        text="v1.0.1 · OSC 本地密钥解锁助手",
         font=ctk.CTkFont(family=FONT, size=11),
         text_color=("#475569", "#94a3b8"),
     ).grid(row=1, column=0, padx=20, pady=(0, 14), sticky="w")
@@ -1069,7 +1069,7 @@ WEB_DASHBOARD_HTML = """<!doctype html>
 <body>
 <aside class="sidebar">
   <div class="brand">OpenAvatarShield</div>
-  <div class="sub">v1.0.0 · OSC 本地密钥解锁助手</div>
+  <div class="sub">v1.0.1 · OSC 本地密钥解锁助手</div>
   <div id="pill" class="pill">● OSC 未启动</div>
   <button class="nav-btn active" onclick="showTab('main', this)">主控台 · 密钥与解锁</button>
   <button class="nav-btn" onclick="showTab('friends', this)">好友守卫 (isFriend)</button>

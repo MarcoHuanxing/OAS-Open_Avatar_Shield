@@ -85,7 +85,7 @@ namespace OpenAvatarShield.Editor
             if (string.IsNullOrEmpty(passphrase))
             {
                 throw new InvalidOperationException(
-                    "[OpenAvatarShield] Vault passphrase is empty. Set a vault passphrase in the OpenAvatarShield Inspector before building in OscDualSymmetric mode.");
+                    "[OpenAvatarShield] Vault passphrase is empty. Set a vault passphrase in the OpenAvatarShield Inspector before building.");
             }
 
             if (limbs == null || limbs.Length != 8)

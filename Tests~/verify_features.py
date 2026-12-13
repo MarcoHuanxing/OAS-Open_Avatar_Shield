@@ -293,8 +293,6 @@ def test_static_repo_cleanliness() -> None:
     assert "FallbackRobotBuilder.PrepareFallbackObject" in msp_cs and "IsExcludedRenderer" in msp_cs
 
     for removed in (
-        "Editor/MemeNameObfuscatePass.cs",
-        "Editor/MmdAndBaseWhitelist.cs",
         "Editor/KeyDerivation.cs",
         "Editor/OasMaterialLibrary.cs",
         "Editor/OasMaterialMap.cs",
@@ -306,7 +304,190 @@ def test_static_repo_cleanliness() -> None:
     ):
         assert not (REPO_ROOT / removed).exists(), f"Legacy file should be removed: {removed}"
 
-    print("[PASS] Test 4 (Static v1.0.0 repo cleanliness): Feistel HLSL, ProgressBar, FallbackRobot, 1.0.0 version & legacy removals verified")
+    # Verify restored & expanded MemeNameObfuscatePass + MmdAndBaseWhitelist + TextureScramblePass
+    meme_cs = (REPO_ROOT / "Editor/MemeNameObfuscatePass.cs").read_text(encoding="utf-8")
+    assert "memeSkipInPlayMode" in meme_cs
+    assert "memeObfuscateAnimatorInternals" in meme_cs
+    assert "memeObfuscateLocalParameters" in meme_cs
+    assert "GetObjectReferenceCurveBindings" in meme_cs
+    assert "smr.bones" in meme_cs and "smr.rootBone" in meme_cs
+    assert "DeepCloneController" in meme_cs
+
+    wl_cs = (REPO_ROOT / "Editor/MmdAndBaseWhitelist.cs").read_text(encoding="utf-8")
+    assert "BuiltInVrcParameters" in wl_cs
+    assert "CollectDynamicsProtectedParameters" in wl_cs
+    assert "CollectDescriptorProtectedParameters" in wl_cs
+
+    tsp_cs = (REPO_ROOT / "Editor/TextureScramblePass.cs").read_text(encoding="utf-8")
+    assert "_OasMainTex" in tsp_cs
+    assert "CreateDecoyTexture" in tsp_cs
+    assert "TextureFormat.DXT5" in tsp_cs
+    assert "AnimatedMaterialProperties" in tsp_cs
+
+    print("[PASS] Test 4 (Static repo cleanliness & expanded Meme/Texture hooks): verified")
+
+
+# ---------------------------------------------------------------------------
+# Test 5: UV0 + _MainTex_ST + _Color Anti-Revert Obfuscation Math Round-Trip
+# ---------------------------------------------------------------------------
+def _srgb_to_linear(c: float) -> float:
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _linear_to_srgb(c: float) -> float:
+    c = max(0.0, c)
+    return c * 12.92 if c <= 0.0031308 else 1.055 * (c ** (1.0 / 2.4)) - 0.055
+
+
+def _perm_rgb_f(r: float, g: float, b: float, p: int) -> tuple[float, float, float]:
+    if p == 1:
+        return (r, b, g)
+    if p == 2:
+        return (g, r, b)
+    if p == 3:
+        return (g, b, r)
+    if p == 4:
+        return (b, r, g)
+    if p == 5:
+        return (b, g, r)
+    return (r, g, b)
+
+
+def _unperm_rgb_f(c: tuple[float, float, float], p: int) -> tuple[float, float, float]:
+    r, g, b = c
+    if p == 1:
+        return (r, b, g)
+    if p == 2:
+        return (g, r, b)
+    if p == 3:
+        return (b, r, g)
+    if p == 4:
+        return (g, b, r)
+    if p == 5:
+        return (b, g, r)
+    return (r, g, b)
+
+
+def test_uv0_and_material_obfuscation_roundtrip() -> None:
+    limbs = [41, 108, 7, 127, 63, 22, 95, 13]
+    salt_lo, salt_hi = 0x800001, 0xFFFFFD
+    k_lo, k_hi = v2.pack_limbs(limbs)
+    k = v2.expand_key_128(k_lo, k_hi, salt_lo, salt_hi)
+
+    # 5A. UV0 + _MainTex_ST combined round-trip across normal and out-of-range UVs
+    c0, c1 = v2.xtea16(0x4D545354, 0x13572468, k)
+    sx_mag = v2.f32(0.45 + ((c0 & 0xFFFF) / 65535.0) * 1.90)
+    sy_mag = v2.f32(0.45 + (((c0 >> 16) & 0xFFFF) / 65535.0) * 1.90)
+    kx = v2.f32(-sx_mag if (c1 & 1) else sx_mag)
+    ky = v2.f32(-sy_mag if (c1 & 2) else sy_mag)
+    ox = v2.f32((((c1 >> 2) & 0x7FFF) / 32767.0) * 4.0 - 2.0)
+    oy = v2.f32((((c1 >> 17) & 0x7FFF) / 32767.0) * 4.0 - 2.0)
+
+    orig_s = (v2.f32(1.5), v2.f32(2.0))
+    orig_o = (v2.f32(0.25), v2.f32(-0.4))
+    enc_s = (v2.f32(orig_s[0] * kx), v2.f32(orig_s[1] * ky))
+    enc_o = (v2.f32(orig_o[0] * kx + ox), v2.f32(orig_o[1] * ky + oy))
+
+    mesh_salt = v2.fnv1a32("Body|UvTest")
+    max_uv_err = 0.0
+    for idx, (u, v) in enumerate([(0.0, 0.0), (0.5, 0.5), (1.0, 1.0), (-2.5, 3.7), (0.1234, 0.8765)]):
+        n0, n1 = v2.compute_vertex_nonces(idx, mesh_salt)
+        u_c0, u_c1 = v2.xtea16((n0 & 0xFFFFFF) ^ 0x55AA33, (n1 & 0xFFFFFF) ^ 0xAA55CC, k)
+        du = v2.f32((u_c0 & 0x1FFFFF) * v2.f32(1.0 / 2097151.0) - 0.5)
+        dv = v2.f32((u_c1 & 0x1FFFFF) * v2.f32(1.0 / 2097151.0) - 0.5)
+
+        scr_u, scr_v = v2.f32(u + du), v2.f32(v + dv)
+        # Vertex stage (lilToon pre-computed uvMain from encrypted uv0 & enc_s/enc_o, then subtracts delta * enc_s)
+        uv_main_x = v2.f32(v2.f32(scr_u * enc_s[0]) + enc_o[0])
+        uv_main_y = v2.f32(v2.f32(scr_v * enc_s[1]) + enc_o[1])
+        uv_main_x = v2.f32(uv_main_x - v2.f32(du * enc_s[0]))
+        uv_main_y = v2.f32(uv_main_y - v2.f32(dv * enc_s[1]))
+        # Fragment stage (OVERRIDE_MAIN decrypts _MainTex_ST)
+        dec_x = v2.f32(v2.f32(uv_main_x - ox) / kx)
+        dec_y = v2.f32(v2.f32(uv_main_y - oy) / ky)
+        gt_x = v2.f32(v2.f32(u * orig_s[0]) + orig_o[0])
+        gt_y = v2.f32(v2.f32(v * orig_s[1]) + orig_o[1])
+        max_uv_err = max(max_uv_err, abs(dec_x - gt_x), abs(dec_y - gt_y))
+
+    assert max_uv_err < 1e-4, f"Combined UV0 + _MainTex_ST error too high: {max_uv_err}"
+
+    # 5B. _Color Linear + Gamma + HDR round-trip (including pure white (1,1,1)!)
+    cc0, cc1 = v2.xtea16(0x434F4C52 ^ 1, (v2.DELTA * 1) & v2.MASK32, k)
+    perm = cc0 % 6
+    flip = (cc1 & 7) or 5
+
+    for is_linear in (True, False):
+        for orig in ((1.0, 1.0, 1.0), (0.0, 0.0, 0.0), (0.82, 0.45, 0.63), (2.5, 0.4, 1.8)):
+            work = tuple(_srgb_to_linear(x) for x in orig) if is_linear else orig
+            is_ldr = all(0.0 <= x <= 1.0 for x in work)
+            r, g, b = work
+            if is_ldr:
+                if flip & 1:
+                    r = 1.0 - r
+                if flip & 2:
+                    g = 1.0 - g
+                if flip & 4:
+                    b = 1.0 - b
+            enc = _perm_rgb_f(r, g, b, perm)
+            stored = tuple(_linear_to_srgb(x) for x in enc) if is_linear else enc
+            if orig == (1.0, 1.0, 1.0):
+                assert max(abs(stored[i] - 1.0) for i in range(3)) > 0.5, "White color must visibly change when obfuscated"
+            # GPU uploads stored (sRGB -> Linear if linear project)
+            gpu_in = tuple(_srgb_to_linear(x) for x in stored) if is_linear else stored
+            dr, dg, db = _unperm_rgb_f(gpu_in, perm)
+            if is_ldr:
+                if flip & 1:
+                    dr = 1.0 - dr
+                if flip & 2:
+                    dg = 1.0 - dg
+                if flip & 4:
+                    db = 1.0 - db
+            err = max(abs(dr - work[0]), abs(dg - work[1]), abs(db - work[2]))
+            assert err < 1e-5, f"Color round-trip error too high (linear={is_linear}, orig={orig}): {err}"
+
+    print(f"[PASS] Test 5 (UV0 + _MainTex_ST + _Color Anti-Revert Round-Trip): max_uv_err={max_uv_err:.2e}, Linear/Gamma/HDR/White OK")
+
+
+# ---------------------------------------------------------------------------
+# Test 6: Terminology Cleanliness & Modern Companion UI Verification
+# ---------------------------------------------------------------------------
+def test_terminology_and_modern_ui() -> None:
+    forbidden = ("双对称", "双加密", "Dual-Symmetric")
+    for rel in (
+        "Companion/oas_osc_ui.py",
+        "Editor/Inspector/AvatarShieldConfigEditor.cs",
+        "README.md",
+        "package.json",
+    ):
+        txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        for word in forbidden:
+            assert word not in txt, f"Ambiguous wording '{word}' still found in {rel}"
+
+    req_txt = (REPO_ROOT / "Companion/requirements.txt").read_text(encoding="utf-8")
+    assert "customtkinter" in req_txt
+
+    ui_txt = (REPO_ROOT / "Companion/oas_osc_ui.py").read_text(encoding="utf-8")
+    assert "def run_ctk_gui(" in ui_txt
+    assert "--ui" in ui_txt
+
+    # Verify GET / serves modern SPA dashboard HTML
+    with tempfile.TemporaryDirectory() as td:
+        ctrl = ui.CompanionController(vault_path=str(Path(td) / "v.json"), friends_path=str(Path(td) / "f.json"))
+        srv = ui.create_web_server(ctrl, host="127.0.0.1", port=0)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(f"http://127.0.0.1:{port}/", timeout=3.0) as resp:
+                html = resp.read().decode("utf-8")
+                assert "OSC 本地密钥解锁助手" in html and "sidebar" in html
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=1.0)
+
+    print("[PASS] Test 6 (Terminology cleanup + customtkinter & glassmorphic Web SPA UI): verified")
 
 
 def main() -> int:
@@ -314,6 +495,8 @@ def main() -> int:
     test_isfriend_room_guard_and_progress_ramp()
     test_ui_controller_and_web_api()
     test_static_repo_cleanliness()
+    test_uv0_and_material_obfuscation_roundtrip()
+    test_terminology_and_modern_ui()
     print("\nALL V1.0.0 FEATURE TESTS PASSED")
     return 0
 

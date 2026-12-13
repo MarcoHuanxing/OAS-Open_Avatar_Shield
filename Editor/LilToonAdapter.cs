@@ -17,7 +17,16 @@ namespace OpenAvatarShield.Editor
     internal static class LilToonAdapter
     {
         public const string GeneratedRootAssetDir = "Assets/OpenAvatarShield_Generated/lilToon";
-        public const string GeneratorVersionMarker = "OAS_LILTOON_GEN_1_0";
+        public const string GeneratorVersionMarker = "OAS_LILTOON_GEN_1_1";
+
+        private static readonly string[] RequiredCompanionProperties =
+        {
+            MeshScramblePass.OscSaltLoPropertyName,
+            TextureScramblePass.TexEncryptedPropertyName,
+            MeshScramblePass.UvEncryptedPropertyName,
+            MaterialPatchPass.MatObfuscatedPropertyName,
+            TextureScramblePass.OasMainTexPropertyName
+        };
 
         internal sealed class VariantSpec
         {
@@ -239,9 +248,13 @@ namespace OpenAvatarShield.Editor
                 return false;
             }
 
-            if (opaqueSh.FindPropertyIndex(requiredProp) < 0 || outlineSh.FindPropertyIndex(requiredProp) < 0)
+            for (int i = 0; i < RequiredCompanionProperties.Length; i++)
             {
-                return false;
+                string prop = RequiredCompanionProperties[i];
+                if (opaqueSh.FindPropertyIndex(prop) < 0 || outlineSh.FindPropertyIndex(prop) < 0)
+                {
+                    return false;
+                }
             }
 
             if (TryReadShaderSourceSubAsset(passOpaquePath, out string passSource) &&
@@ -263,8 +276,11 @@ namespace OpenAvatarShield.Editor
                 string customInsert = File.ReadAllText(customInsertPath, Encoding.UTF8);
                 return customHlsl.Contains(GeneratorVersionMarker)
                     && customHlsl.Contains("OasOscDecryptVertexWithParams")
+                    && customHlsl.Contains("OVERRIDE_MAIN")
+                    && customHlsl.Contains("_OasMainTex")
                     && customInsert.Contains(GeneratorVersionMarker)
-                    && customInsert.Contains("OpenAvatarShieldOsc.hlsl");
+                    && customInsert.Contains("OpenAvatarShieldOsc.hlsl")
+                    && customInsert.Contains("OpenAvatarShieldTex.hlsl");
             }
             catch
             {
@@ -317,9 +333,13 @@ namespace OpenAvatarShield.Editor
             {
                 return $"外壳容器 lts_o.lilcontainer 编译失败：{DescribeShaderDiagnostics(outlineSh, requiredProp)}";
             }
-            if (opaqueSh.FindPropertyIndex(requiredProp) < 0 || outlineSh.FindPropertyIndex(requiredProp) < 0)
+            for (int i = 0; i < RequiredCompanionProperties.Length; i++)
             {
-                return $"外壳容器缺少属性 '{requiredProp}'：{DescribeShaderDiagnostics(outlineSh, requiredProp)}";
+                string prop = RequiredCompanionProperties[i];
+                if (opaqueSh.FindPropertyIndex(prop) < 0 || outlineSh.FindPropertyIndex(prop) < 0)
+                {
+                    return $"外壳容器缺少属性 '{prop}'：{DescribeShaderDiagnostics(outlineSh, prop)}";
+                }
             }
 
             string customHlslPath = Path.GetFullPath(Path.Combine(projectRoot, GeneratedRootAssetDir, "custom.hlsl"));
@@ -328,9 +348,12 @@ namespace OpenAvatarShield.Editor
                 return $"custom.hlsl 缺失（期望 {GeneratorVersionMarker}）";
             }
             string customHlslText = File.ReadAllText(customHlslPath, Encoding.UTF8);
-            if (!customHlslText.Contains(GeneratorVersionMarker) || !customHlslText.Contains("OasOscDecryptVertexWithParams"))
+            if (!customHlslText.Contains(GeneratorVersionMarker) ||
+                !customHlslText.Contains("OasOscDecryptVertexWithParams") ||
+                !customHlslText.Contains("OVERRIDE_MAIN") ||
+                !customHlslText.Contains("_OasMainTex"))
             {
-                return $"custom.hlsl 版本不匹配或缺少 OasOscDecryptVertexWithParams（期望 {GeneratorVersionMarker}）";
+                return $"custom.hlsl 版本不匹配或缺少加密解密宏（期望 {GeneratorVersionMarker}，请重新点击生成）";
             }
 
             string customInsertPath = Path.GetFullPath(Path.Combine(projectRoot, GeneratedRootAssetDir, "custom_insert.hlsl"));
@@ -339,9 +362,11 @@ namespace OpenAvatarShield.Editor
                 return $"custom_insert.hlsl 缺失（期望 {GeneratorVersionMarker}）";
             }
             string customInsertText = File.ReadAllText(customInsertPath, Encoding.UTF8);
-            if (!customInsertText.Contains(GeneratorVersionMarker) || !customInsertText.Contains("OpenAvatarShieldOsc.hlsl"))
+            if (!customInsertText.Contains(GeneratorVersionMarker) ||
+                !customInsertText.Contains("OpenAvatarShieldOsc.hlsl") ||
+                !customInsertText.Contains("OpenAvatarShieldTex.hlsl"))
             {
-                return $"custom_insert.hlsl 版本不匹配或缺少 OpenAvatarShieldOsc.hlsl 引用（期望 {GeneratorVersionMarker}）";
+                return $"custom_insert.hlsl 版本不匹配或缺少头文件引用（期望 {GeneratorVersionMarker}，请重新点击生成）";
             }
 
             return "lilToon 附带着色器已就绪";
@@ -451,7 +476,8 @@ namespace OpenAvatarShield.Editor
             string outAssetDir = GeneratedRootAssetDir;
             string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
             string outAbsDir = Path.GetFullPath(Path.Combine(projectRoot, outAssetDir));
-            string oasIncludePath = ResolveOasIncludePath();
+            string oasOscIncludePath = ResolveOasIncludePath("OpenAvatarShieldOsc", "OpenAvatarShieldOsc.hlsl");
+            string oasTexIncludePath = ResolveOasIncludePath("OpenAvatarShieldTex", "OpenAvatarShieldTex.hlsl");
             var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
             Directory.CreateDirectory(outAbsDir);
@@ -469,7 +495,7 @@ namespace OpenAvatarShield.Editor
             File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[1]), BuildPropertiesBlock(), utf8NoBom);
             File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[2]), "#include \"custom_insert.hlsl\"\n", utf8NoBom);
             File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[3]), BuildCustomHlsl(), utf8NoBom);
-            File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[4]), BuildCustomInsertHlsl(oasIncludePath), utf8NoBom);
+            File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[4]), BuildCustomInsertHlsl(oasOscIncludePath, oasTexIncludePath), utf8NoBom);
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
             for (int i = 0; i < supportFileNames.Length; i++)
             {
@@ -560,32 +586,43 @@ namespace OpenAvatarShield.Editor
                 errCount++;
                 Debug.LogError("[OpenAvatarShield] 生成的 custom.hlsl 缺少 OasOscDecryptVertexWithParams 解密调用！");
             }
-            if (!File.Exists(generatedCustomInsert) || !File.ReadAllText(generatedCustomInsert, Encoding.UTF8).Contains("OpenAvatarShieldOsc.hlsl"))
+            if (!File.Exists(generatedCustomInsert) ||
+                !File.ReadAllText(generatedCustomInsert, Encoding.UTF8).Contains("OpenAvatarShieldOsc.hlsl") ||
+                !File.ReadAllText(generatedCustomInsert, Encoding.UTF8).Contains("OpenAvatarShieldTex.hlsl"))
             {
                 errCount++;
-                Debug.LogError("[OpenAvatarShield] 生成的 custom_insert.hlsl 缺少 OpenAvatarShieldOsc.hlsl 引用！");
+                Debug.LogError("[OpenAvatarShield] 生成的 custom_insert.hlsl 缺少 OpenAvatarShieldOsc.hlsl / OpenAvatarShieldTex.hlsl 引用！");
             }
 
             foreach (var p in wrapperPaths)
             {
                 Shader sh = AssetDatabase.LoadAssetAtPath<Shader>(p);
-                bool hasShaderProp = sh != null && sh.FindPropertyIndex(requiredProp) >= 0;
-                bool hasMatProp = false;
+                bool hasAllProps = sh != null;
+                string firstMissing = requiredProp;
                 if (sh != null)
                 {
                     var probe = new Material(sh);
-                    hasMatProp = probe.HasProperty(requiredProp);
+                    for (int i = 0; i < RequiredCompanionProperties.Length; i++)
+                    {
+                        string prop = RequiredCompanionProperties[i];
+                        if (sh.FindPropertyIndex(prop) < 0 || !probe.HasProperty(prop))
+                        {
+                            hasAllProps = false;
+                            firstMissing = prop;
+                            break;
+                        }
+                    }
                     UnityEngine.Object.DestroyImmediate(probe);
                 }
 
-                if (sh == null || !hasShaderProp || !hasMatProp)
+                if (sh == null || !hasAllProps)
                 {
                     missingPropCount++;
                     string diag = sh != null
-                        ? DescribeShaderDiagnostics(sh, requiredProp)
+                        ? DescribeShaderDiagnostics(sh, firstMissing)
                         : $"MainAsset={(AssetDatabase.LoadMainAssetAtPath(p)?.GetType().FullName ?? "null")}";
                     Debug.LogError(
-                        $"[OpenAvatarShield] 外壳容器 '{p}' 导入后属性校验失败（requiredProp='{requiredProp}', hasShaderProp={hasShaderProp}, hasMatProp={hasMatProp}）：{diag}");
+                        $"[OpenAvatarShield] 外壳容器 '{p}' 导入后属性校验失败（missingProp='{firstMissing}'）：{diag}");
                 }
             }
 
@@ -660,7 +697,7 @@ namespace OpenAvatarShield.Editor
         private static string BuildPropertiesBlock()
         {
             return
-                $"        // {GeneratorVersionMarker} - OpenAvatarShield (OSC XTEA 56-bit)\n" +
+                $"        // {GeneratorVersionMarker} - OpenAvatarShield (OSC XTEA 56-bit + 0-CRT Texture/UV0/Material)\n" +
                 "        _OasKey0 (\"OAS Key Limb 0\", Range(0, 127)) = 0\n" +
                 "        _OasKey1 (\"OAS Key Limb 1\", Range(0, 127)) = 0\n" +
                 "        _OasKey2 (\"OAS Key Limb 2\", Range(0, 127)) = 0\n" +
@@ -671,33 +708,51 @@ namespace OpenAvatarShield.Editor
                 "        _OasKey7 (\"OAS Key Limb 7\", Range(0, 127)) = 0\n" +
                 "        _OasSaltLo (\"OAS Public Salt Lo (24-bit)\", Float) = 0\n" +
                 "        _OasSaltHi (\"OAS Public Salt Hi (24-bit)\", Float) = 0\n" +
-                "        _OasAmplitudeScale (\"OAS Amplitude Scale\", Float) = 1.0\n";
+                "        _OasAmplitudeScale (\"OAS Amplitude Scale\", Float) = 1.0\n" +
+                "        _OasTexEncrypted (\"OAS Texture Encrypted\", Float) = 0\n" +
+                "        _OasUvEncrypted (\"OAS UV0 Encrypted\", Float) = 0\n" +
+                "        _OasMatObfuscated (\"OAS Material Obfuscation Mask\", Float) = 0\n" +
+                "        [NoScaleOffset] _OasMainTex (\"OAS Encrypted MainTex\", 2D) = \"white\" {}\n";
         }
 
         private static string BuildCustomHlsl()
         {
             return
-                $"// {GeneratorVersionMarker} - OpenAvatarShield lilToon Custom Macros (OSC XTEA)\n" +
+                $"// {GeneratorVersionMarker} - OpenAvatarShield lilToon Custom Macros (OSC XTEA + 0-CRT Tex/UV0/Mat)\n" +
                 "#define LIL_REQUIRE_APP_NORMAL\n" +
                 "#define LIL_REQUIRE_APP_TANGENT\n" +
+                "#define LIL_REQUIRE_APP_TEXCOORD0\n" +
                 "#define LIL_REQUIRE_APP_TEXCOORD3\n" +
                 "#define LIL_REQUIRE_APP_TEXCOORD4\n" +
                 "\n" +
                 "#define LIL_CUSTOM_PROPERTIES \\\n" +
                 "    float _OasKey0; float _OasKey1; float _OasKey2; float _OasKey3; \\\n" +
                 "    float _OasKey4; float _OasKey5; float _OasKey6; float _OasKey7; \\\n" +
-                "    float _OasSaltLo; float _OasSaltHi; float _OasAmplitudeScale;\n" +
+                "    float _OasSaltLo; float _OasSaltHi; float _OasAmplitudeScale; \\\n" +
+                "    float _OasTexEncrypted; float _OasUvEncrypted; float _OasMatObfuscated; \\\n" +
+                "    float4 _OasMainTex_TexelSize;\n" +
+                "\n" +
+                "#define LIL_CUSTOM_TEXTURES \\\n" +
+                "    TEXTURE2D(_OasMainTex);\n" +
                 "\n" +
                 "#define LIL_CUSTOM_VERTEX_OS \\\n" +
-                "    { float3 _oasPos = positionOS.xyz; OasOscDecryptVertexWithParams(_oasPos, input.normalOS, input.tangentOS, float4(input.uv3, input.uv4), _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi, _OasAmplitudeScale); positionOS.xyz = _oasPos; OAS_SYNC_INPUT_POS(_oasPos); }\n";
+                "    { float3 _oasPos = positionOS.xyz; float4 _oasMeta = float4(input.uv3, input.uv4); OasOscDecryptVertexWithParams(_oasPos, input.normalOS, input.tangentOS, _oasMeta, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi, _OasAmplitudeScale); positionOS.xyz = _oasPos; OAS_SYNC_INPUT_POS(_oasPos); if (_OasUvEncrypted > 0.5) { float2 _oasUvDelta = OasOscComputeUv0Delta(_oasMeta, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi); input.uv0 -= _oasUvDelta; uvMain -= _oasUvDelta * _MainTex_ST.xy; } }\n" +
+                "\n" +
+                "#define OVERRIDE_MAIN \\\n" +
+                "    if (fmod(floor(_OasMatObfuscated + 0.5), 2.0) >= 0.5) { fd.uvMain = OasOscDecryptMainUv(fd.uvMain, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi); } \\\n" +
+                "    if (_OasTexEncrypted > 0.5) { float2 _oasDx = ddx(fd.uvMain); float2 _oasDy = ddy(fd.uvMain); uint _oasPerm = 0u; float2 _oasDstUv = OasOscComputeFeistelUv(fd.uvMain, _OasMainTex_TexelSize, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi, _oasPerm); float4 _oasEnc = LIL_SAMPLE_2D_GRAD(_OasMainTex, sampler_MainTex, _oasDstUv, _oasDx, _oasDy); fd.col = float4(OasUnpermuteRgb3(_oasEnc.rgb, _oasPerm), _oasEnc.a); } \\\n" +
+                "    else { LIL_GET_MAIN_TEX } \\\n" +
+                "    LIL_APPLY_MAIN_TONECORRECTION \\\n" +
+                "    fd.col *= OasOscDecryptColor(_Color, _OasMatObfuscated, 1u, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi);\n";
         }
 
-        private static string BuildCustomInsertHlsl(string oasIncludePath)
+        private static string BuildCustomInsertHlsl(string oasOscIncludePath, string oasTexIncludePath)
         {
             return
                 $"// {GeneratorVersionMarker} - OpenAvatarShield HLSL Include\n" +
                 "#define OAS_SKIP_UNIFORM_DECLARATIONS\n" +
-                $"#include \"{oasIncludePath}\"\n" +
+                $"#include \"{oasOscIncludePath}\"\n" +
+                $"#include \"{oasTexIncludePath}\"\n" +
                 "#ifndef OAS_SYNC_INPUT_POS\n" +
                 "    #if defined(LIL_PASS_MOTIONVECTORS)\n" +
                 "        #define OAS_SYNC_INPUT_POS(p)\n" +
@@ -707,11 +762,9 @@ namespace OpenAvatarShield.Editor
                 "#endif\n";
         }
 
-        private static string ResolveOasIncludePath()
+        private static string ResolveOasIncludePath(string fileStem, string fileName)
         {
-            const string fileStem = "OpenAvatarShieldOsc";
-            const string fileName = "OpenAvatarShieldOsc.hlsl";
-            const string defaultPath = "Packages/dev.open-avatar-shield.vrc/Shaders/Include/" + fileName;
+            string defaultPath = "Packages/dev.open-avatar-shield.vrc/Shaders/Include/" + fileName;
 
             string[] guids = AssetDatabase.FindAssets(fileStem);
             for (int i = 0; i < guids.Length; i++)

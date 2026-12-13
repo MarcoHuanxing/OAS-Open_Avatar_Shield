@@ -30,7 +30,11 @@ namespace OpenAvatarShield.Editor
 
         public HashSet<Renderer> ExcludedRenderers { get; } = new HashSet<Renderer>();
         public HashSet<Renderer> ProtectedRenderers { get; } = new HashSet<Renderer>();
+        public HashSet<Renderer> UvEncryptedRenderers { get; } = new HashSet<Renderer>();
         public Dictionary<Material, Material> ClonedMaterials { get; } = new Dictionary<Material, Material>();
+        public List<Material> AllClonedMaterials { get; } = new List<Material>();
+        public List<Texture2D> EncryptedTextures { get; } = new List<Texture2D>();
+        public HashSet<string> AnimatedMaterialProperties { get; set; } = new HashSet<string>(System.StringComparer.Ordinal);
 
         public bool IsExcludedRenderer(Renderer renderer)
         {
@@ -67,7 +71,14 @@ namespace OpenAvatarShield.Editor
 
         public int ScrambledMeshCount { get; set; }
         public int ScrambledVertexCount { get; set; }
+        public int UvEncryptedMeshCount { get; set; }
+        public int ObfuscatedMaterialCount { get; set; }
         public int EncryptedTextureCount { get; set; }
         public int SkippedRendererCount { get; set; }
+        public int MemeRenamedBlendShapes { get; set; }
+        public int MemeRenamedObjects { get; set; }
+        public int MemeRenamedAnimatorItems { get; set; }
+        public int MemeRenamedParameters { get; set; }
+        public int MemeRenamedAssets { get; set; }
     }
 }

@@ -16,6 +16,7 @@ namespace OpenAvatarShield.Editor.Inspector
 
         private bool _foldCore = true;
         private bool _foldMeshTex = true;
+        private bool _foldMeme = false;
         private bool _foldAdvanced = false;
         private bool _showPassphrase = false;
         private string _vaultVerifyStatus = null;
@@ -73,10 +74,10 @@ namespace OpenAvatarShield.Editor.Inspector
                 ? (config.options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? 72 : 64)
                 : 0;
             string statusText =
-                $"加密方案: 双对称 56-bit OSC XTEA（密钥仅存本地，绝不写进 .vrca）\n" +
+                $"加密方案: 56-bit OSC XTEA（密钥仅存本地密钥库，绝不写进 .vrca）\n" +
                 $"未解锁形态: {(config.options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? "替代模型 + 浮动进度条" : "崩碎网格态")}\n" +
                 $"蓝图 ID (进游戏由 /avatar/change 实时校验): {bpId}\n" +
-                $"同步参数开销: {syncBits} / 256 bits | 贴图加密: {(config.options.encryptMainTextures ? "已开启" : "关闭")}\n" +
+                $"同步参数开销: {syncBits} / 256 bits | 贴图加密: {(config.options.encryptMainTextures ? "已开启" : "关闭")} | UV0/材质混淆: {(config.options.encryptMeshUv0 || config.options.obfuscateMaterialParams ? "已开启" : "关闭")} | 棍木混淆: {(config.options.enableMemeNameObfuscation ? "已开启" : "关闭")}\n" +
                 $"显存开销: 0 CRT · 0 LUT 贴图 (0 KB 额外显存)\n" +
                 $"兼容渲染器: {compatibleCount} / {totalRenderers}";
 
@@ -280,7 +281,16 @@ namespace OpenAvatarShield.Editor.Inspector
                 EditorGUI.indentLevel++;
                 DrawProp(opt, "autoAdaptLilToon", "自动无损适配原版 lilToon（推荐）", "构建时在内存中自动将原版 lilToon 材质无损切到附带着色器，保留全部属性，原工程零改动。");
                 DrawProp(opt, "autoSwapUnsupportedShaders", "不兼容材质自动换内置 Toon", "如果模型上有非 lilToon 且未接入头文件的材质，构建时自动替换为内置 OpenAvatarShield Toon。");
-                DrawProp(opt, "encryptMainTextures", "开启 0-CRT 分块贴图加密", "对内置 Toon 等声明 _OasTexEncrypted 的材质主贴图做 16×16 Feistel 洗牌与 RGB 置乱。");
+                DrawProp(opt, "encryptMainTextures", "开启 0-CRT 分块贴图加密", "对 lilToon 附带着色器与内置 Toon 的主贴图做 16×16 Feistel 洗牌与 6 向 RGB 置乱（0 CRT）。");
+                if (config.options.encryptMainTextures)
+                {
+                    EditorGUI.indentLevel++;
+                    DrawProp(opt, "isolateMainTexSlot", "主贴图槽位隔离（防直接倒回原版 lilToon）", "将加密主贴图写入 _OasMainTex，原版 _MainTex 槽位仅放 16×16 占位噪点图。");
+                    DrawProp(opt, "compressEncryptedTextures", "64 倍数贴图启用 DXT5 压缩", "将 64 倍数尺寸的加密贴图压缩为 DXT5（4×4 块与 16×16 Feistel 块严格对齐），避免显存膨胀。");
+                    EditorGUI.indentLevel--;
+                }
+                DrawProp(opt, "encryptMeshUv0", "开启网格 UV0 顶点域加密（防倒回原版）", "使用 56-bit 密钥可逆加密顶点 UV0，倒回原版着色器会直接贴图错乱，解锁后无损还原。");
+                DrawProp(opt, "obfuscateMaterialParams", "打乱未动画化的材质参数（_Color / _MainTex_ST）", "自动扫描跳过所有动画曲线涉及的属性，对其余静态 _Color 与 _MainTex_ST 做可逆混淆。");
                 DrawProp(opt, "scrambleAmplitude", "刚性顶点打乱幅度（米）", "未解锁时网格顶点在局部切线空间炸开的幅度，默认 0.35 米。");
                 DrawProp(opt, "maxJointLbsError", "关节 90° 弯曲误差上限（米）", "解析限幅保护，默认 0.001 米（1 毫米），保证弯胳膊弯腿绝不出现裂缝。");
                 DrawProp(opt, "rigidVerticesOnly", "仅打乱单骨骼刚性顶点", "开启后跳过多骨骼过渡关节，关节误差严格为 0。");
@@ -292,9 +302,46 @@ namespace OpenAvatarShield.Editor.Inspector
             EditorGUILayout.Space(4);
 
             // ================================================================
-            // Section 3: 高级设置（默认折叠）
+            // Section 3: 棍木混淆（整活模式）
             // ================================================================
-            _foldAdvanced = EditorGUILayout.Foldout(_foldAdvanced, "三、高级设置（蓝图 / FX / 排除项）", true, EditorStyles.foldoutHeader);
+            _foldMeme = EditorGUILayout.Foldout(_foldMeme, "三、棍木混淆（全量整活命名混淆）", true, EditorStyles.foldoutHeader);
+            if (_foldMeme)
+            {
+                EditorGUI.indentLevel++;
+                DrawProp(opt, "enableMemeNameObfuscation", "启用棍木名称混淆", "将非白名单的 BlendShape、非骨骼物体、动画层/状态/混合树、局部参数及克隆资产名全部混淆为棍木词组。");
+                if (config.options.enableMemeNameObfuscation)
+                {
+                    DrawProp(opt, "memeSkipInPlayMode", "Play Mode 跳过棍木混淆（推荐）", "仅在正式上传 VRChat 时混淆，Play Mode 本地测试保持原名便于调试；取消勾选可本地预览。");
+                    DrawProp(opt, "memeTokensCsv", "混淆词库（逗号分隔）", "默认：棍,木,棍木,木棍，可自由替换为任意整活词组。");
+                    DrawProp(opt, "memeNameTokenLength", "单名称拼接词数", "每个混淆名称随机拼接的词数（4–24），保证全局唯一。");
+                    DrawProp(opt, "memeObfuscateBlendShapes", "混淆 BlendShape 形态键", "自动同步重写所有动画曲线中的 blendShape.* 绑定。");
+                    if (config.options.memeObfuscateBlendShapes)
+                    {
+                        EditorGUI.indentLevel++;
+                        DrawProp(opt, "preserveMmdBlendShapes", "保留 148 个标准 MMD 表情键", "确保 MMD 舞蹈世界表情完全正常。");
+                        DrawProp(opt, "preserveBaseVisemeAndEyelidBlendShapes", "保留 VRChat 口型 (Viseme) 与眨眼键", "确保 LipSync 与 Eye Look 完全正常。");
+                        EditorGUI.indentLevel--;
+                    }
+                    DrawProp(opt, "memeObfuscateNonBoneObjects", "混淆非骨骼物体名", "自动保护 Humanoid 骨骼、蒙皮骨骼、PhysBone 根骨骼、AvatarMask 路径与替代模型，并重写动画路径。");
+                    if (config.options.memeObfuscateNonBoneObjects)
+                    {
+                        EditorGUI.indentLevel++;
+                        DrawProp(opt, "preserveMmdBodyObject", "保留名为 Body 的物体（MMD 兼容）", "确保 MMD 世界能找到 Body 渲染器。");
+                        EditorGUI.indentLevel--;
+                    }
+                    DrawProp(opt, "memeObfuscateAnimatorInternals", "混淆动画层 / 状态机 / 状态 / 混合树名", "自动深拷贝所有 Playable Layer 控制器，绝不改动原工程资产。");
+                    DrawProp(opt, "memeObfuscateAssetNames", "混淆网格 / 材质 / 贴图 / 动画片段 / 控制器资产名", "自动跳过 VRChat 内置 proxy_* 占位动画。");
+                    DrawProp(opt, "memeObfuscateLocalParameters", "混淆局部非同步 Animator 参数", "严格保护 ExpressionParameters、菜单、VRChat 内置、PhysBone/Contact 与 OAS_* 参数。");
+                }
+                EditorGUI.indentLevel--;
+            }
+
+            EditorGUILayout.Space(4);
+
+            // ================================================================
+            // Section 4: 高级设置（默认折叠）
+            // ================================================================
+            _foldAdvanced = EditorGUILayout.Foldout(_foldAdvanced, "四、高级设置（蓝图 / FX / 排除项）", true, EditorStyles.foldoutHeader);
             if (_foldAdvanced)
             {
                 EditorGUI.indentLevel++;

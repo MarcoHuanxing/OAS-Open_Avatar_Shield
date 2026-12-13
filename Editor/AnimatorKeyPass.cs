@@ -128,7 +128,7 @@ namespace OpenAvatarShield.Editor
             {
                 Debug.LogError(
                     $"[OpenAvatarShield] Expression parameter sync budget exceeded ({totalCost}/{VRCExpressionParameters.MAX_PARAMETER_COST} bits) " +
-                    "after adding 8 Synced Floats (64 bits) for OSC Dual-Symmetric mode.");
+                    "after adding 8 Synced Floats (64 bits) for OSC key unlock.");
             }
             descriptor.customExpressions = true;
             descriptor.expressionParameters = exprParams;

@@ -56,7 +56,7 @@ namespace OpenAvatarShield.Runtime
         [Tooltip("Optional fallback or explicit blueprint ID override used if PipelineManager.blueprintId is empty.")]
         public string overrideBlueprintId = "";
 
-        [Header("OSC Dual-Symmetric Vault")]
+        [Header("Local Key Vault & OSC Unlock")]
         [Tooltip("OSC synced Float parameter prefix (8 parameters: <prefix>0 .. <prefix>7, 64/256 sync bits).")]
         public string oscParamPrefix = "OAS_K_";
 
@@ -85,14 +85,64 @@ namespace OpenAvatarShield.Runtime
         [Tooltip("Also scramble static MeshFilter + MeshRenderer meshes on the avatar.")]
         public bool includeStaticMeshRenderers = true;
 
-        [Tooltip("0-CRT 16x16 Feistel tile shuffle + RGB channel permutation on _MainTex for shaders declaring _OasTexEncrypted.")]
+        [Tooltip("0-CRT 16x16 Feistel tile shuffle + RGB channel permutation on main texture for shaders declaring _OasTexEncrypted (lilToon companion & built-in Toon).")]
         public bool encryptMainTextures = false;
+
+        [Tooltip("When encrypting textures on shaders declaring _OasMainTex, place the encrypted texture in _OasMainTex and assign a tiny 16x16 decoy texture to stock _MainTex to prevent direct revert to stock lilToon.")]
+        public bool isolateMainTexSlot = true;
+
+        [Tooltip("Compress 64-multiple encrypted textures with DXT5 (4x4 blocks align with 16x16 Feistel tiles) to prevent 4x VRAM bloat.")]
+        public bool compressEncryptedTextures = true;
+
+        [Tooltip("Reversibly encrypt mesh UV0 per-vertex using the 56-bit OSC key; reverting to stock shaders shreds UV mapping.")]
+        public bool encryptMeshUv0 = false;
+
+        [Tooltip("Reversibly obfuscate static (un-animated) material parameters (_Color, _MainTex_ST) using the 56-bit OSC key to defeat direct revert to stock lilToon.")]
+        public bool obfuscateMaterialParams = false;
 
         [Tooltip("Automatically adapt stock lilToon materials to OpenAvatarShield lilToon companion variants at NDMF build time (zero material property loss).")]
         public bool autoAdaptLilToon = true;
 
         [Tooltip("Automatically swap materials whose shaders lack OAS properties to the built-in OpenAvatarShield Toon shader.")]
         public bool autoSwapUnsupportedShaders = false;
+
+        [Header("Meme Name Obfuscation (棍木整活混淆)")]
+        [Tooltip("Replace non-preserved BlendShapes, non-bone GameObjects, Animator layers/states/BlendTrees, local non-synced parameters, and cloned asset names with mixed meme strings.")]
+        public bool enableMemeNameObfuscation = false;
+
+        [Tooltip("Skip meme name obfuscation during Unity Play Mode so Hierarchy/Inspector stay readable while testing (still runs automatically on real VRChat uploads).")]
+        public bool memeSkipInPlayMode = true;
+
+        [Tooltip("Comma-separated tokens used to generate unique meme names.")]
+        public string memeTokensCsv = "棍,木,棍木,木棍";
+
+        [Range(4, 24)]
+        [Tooltip("Number of tokens concatenated per generated meme name.")]
+        public int memeNameTokenLength = 8;
+
+        [Tooltip("Obfuscate non-whitelisted BlendShape names and remap AnimationClip blendShape curves.")]
+        public bool memeObfuscateBlendShapes = true;
+
+        [Tooltip("Preserve the 148 standard MMD dance BlendShape names.")]
+        public bool preserveMmdBlendShapes = true;
+
+        [Tooltip("Preserve VRChat Base Viseme (vrc.v_*) and Eyelid BlendShape names.")]
+        public bool preserveBaseVisemeAndEyelidBlendShapes = true;
+
+        [Tooltip("Obfuscate non-bone GameObject names (preserving Humanoid bones, SkinnedMeshRenderer bones, PhysBone roots, and AvatarMask paths) and remap AnimationClip paths.")]
+        public bool memeObfuscateNonBoneObjects = true;
+
+        [Tooltip("Preserve the GameObject named 'Body' for MMD dance world compatibility.")]
+        public bool preserveMmdBodyObject = true;
+
+        [Tooltip("Obfuscate cloned Mesh, Material, Texture, AnimationClip, AnimatorController, and ExpressionParameters asset names.")]
+        public bool memeObfuscateAssetNames = true;
+
+        [Tooltip("Obfuscate Animator Layer, StateMachine, State, and BlendTree names across all Playable Layers.")]
+        public bool memeObfuscateAnimatorInternals = true;
+
+        [Tooltip("Obfuscate local non-synced Animator parameters (strictly preserving ExpressionParameters, ExpressionsMenu, VRChat built-in, PhysBone/Contact, and OAS_* parameters).")]
+        public bool memeObfuscateLocalParameters = true;
 
         [Header("FX Animator & Exclusions")]
         [Tooltip("Inject the minimal FX layer and Expression Parameters required for runtime OSC key injection.")]

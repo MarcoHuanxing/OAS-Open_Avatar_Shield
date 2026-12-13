@@ -10,8 +10,9 @@
 2. 在 Avatar 根节点挂载 `OpenAvatarShield/Avatar Shield Config`，保持默认勾选 **`autoAdaptLilToon = true`**。
 3. 在 Inspector 中点一下 **「生成 / 刷新 lilToon 附带着色器」**（或顶部菜单 `Tools > OpenAvatarShield > Generate lilToon Companion Shaders`），插件会自动按本机安装的 `lilToon` 在 `Assets/OpenAvatarShield_Generated/lilToon/` 下生成完全匹配版本的 `.lilcontainer` 附带变体，保留原版 `lilToonInspector` 与全部属性。
 4. 构建/上传时 NDMF 会在内存中自动将构建副本上的 `lilToon` 材质无损切到对应附带变体，原工程材质零改动、零丢失。
+5. **可选防回退增强**：在 Inspector 中可按需开启 **0-CRT 分块贴图加密 + `_OasMainTex` 槽位隔离**、**UV0 顶点域加密**、以及 **未动画化材质参数（`_Color` / `_MainTex_ST`）可逆混淆**，即使模型被提取后强行切回原版 `lilToon`，也只能看到 16×16 占位图与破碎 UV。
 
-> **技术细节**：`lilToon` 的 `appdata` 中 `uv3` 与 `uv4` 均为 `float2`（而非 `float4`）。`MeshScramblePass` 会同时写入 `UV3 = float4(nonce0, amp, nonce1, 1.0)` 与 `UV4 = float2(nonce1, 1.0)`，在 `LIL_CUSTOM_VERTEX_OS` 中通过 `float4(input.uv3, input.uv4)` 无损重组，并通过 `#define OAS_SKIP_UNIFORM_DECLARATIONS` 与 `OasOscDecryptVertexWithParams(...)` 避免与 `lilToon` 的 `UnityPerMaterial` CBUFFER 冲突，同时同步写回 `positionOS.xyz` 与 `input.positionOS.xyz` 防止 DX11 FXC `inout` 别名覆盖。
+> **技术细节**：`lilToon` 的 `appdata` 中 `uv3` 与 `uv4` 均为 `float2`。`MeshScramblePass` 同时写入 `UV3 = float4(nonce0, amp, nonce1, 1.0)` 与 `UV4 = float2(nonce1, 1.0)`，在 `LIL_CUSTOM_VERTEX_OS` 中通过 `float4(input.uv3, input.uv4)` 无损重组，同步写回 `positionOS.xyz` / `input.positionOS.xyz` 与 `input.uv0` / `uvMain`；在 `OVERRIDE_MAIN` 中通过 `LIL_SAMPLE_2D_GRAD(_OasMainTex, sampler_MainTex, ...)` 实现 0-CRT 无缝 Feistel 贴图还原并保留 `LIL_GET_MAIN_TEX` 与 `LIL_APPLY_MAIN_TONECORRECTION`。
 
 ---
 

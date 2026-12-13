@@ -58,15 +58,25 @@ def test_repo_hlsl_and_cs_hooks() -> None:
     osc_hlsl = (REPO_ROOT / "Shaders/Include/OpenAvatarShieldOsc.hlsl").read_text(encoding="utf-8")
     assert "#ifndef OAS_SKIP_UNIFORM_DECLARATIONS" in osc_hlsl
     assert "OasOscDecryptVertexWithParams" in osc_hlsl
+    assert "OasOscComputeUv0Delta" in osc_hlsl
+    assert "OasOscDecryptMainUv" in osc_hlsl
+    assert "OasOscDecryptColor" in osc_hlsl
+    assert "OasUnpermuteRgb3" in osc_hlsl
+
+    tex_hlsl = (REPO_ROOT / "Shaders/Include/OpenAvatarShieldTex.hlsl").read_text(encoding="utf-8")
+    assert "OasOscComputeFeistelUv" in tex_hlsl
 
     osc_toon = (REPO_ROOT / "Shaders/OpenAvatarShieldOscToon.shader").read_text(encoding="utf-8")
     assert osc_toon.count("UNITY_INITIALIZE_OUTPUT(") == 3
+    assert "_OasUvEncrypted" in osc_toon
+    assert "_OasMatObfuscated" in osc_toon
+    assert "_OasMainTex" in osc_toon
 
     adapter_path = REPO_ROOT / "Editor/LilToonAdapter.cs"
     v2._check_balanced_braces(adapter_path)
     adapter_cs = adapter_path.read_text(encoding="utf-8")
     assert "Hidden/lilToonCutoutOutline" in adapter_cs
-    assert "OAS_LILTOON_GEN_1_0" in adapter_cs
+    assert "OAS_LILTOON_GEN_1_1" in adapter_cs
     assert "lilCustomShaderDatas.lilblock" in adapter_cs
     assert "lilCustomShaderProperties.lilblock" in adapter_cs
     assert "lilCustomShaderInsert.lilblock" in adapter_cs
@@ -83,6 +93,17 @@ def test_repo_hlsl_and_cs_hooks() -> None:
     assert "float3 _oasPos = positionOS.xyz;" in adapter_cs
     assert "OAS_SYNC_INPUT_POS" in adapter_cs
     assert "input.positionOS.xyz = (p);" in adapter_cs
+    assert "LIL_REQUIRE_APP_TEXCOORD0" in adapter_cs
+    assert "LIL_CUSTOM_TEXTURES" in adapter_cs
+    assert "TEXTURE2D(_OasMainTex);" in adapter_cs
+    assert "OVERRIDE_MAIN" in adapter_cs
+    assert "LIL_SAMPLE_2D_GRAD" in adapter_cs
+    assert "LIL_GET_MAIN_TEX" in adapter_cs
+    assert "LIL_APPLY_MAIN_TONECORRECTION" in adapter_cs
+    assert "OasOscComputeUv0Delta" in adapter_cs
+    assert "OasOscComputeFeistelUv" in adapter_cs
+    assert "OasOscDecryptColor" in adapter_cs
+    assert "OasOscDecryptMainUv" in adapter_cs
     assert 'passSource.Contains("custom.hlsl")' in adapter_cs
     assert 'passSource.Contains("custom_insert.hlsl")' in adapter_cs
     assert '!passSource.Contains("OasOscDecryptVertexWithParams")' not in adapter_cs
@@ -94,14 +115,16 @@ def test_repo_hlsl_and_cs_hooks() -> None:
     assert "DescribeShaderDiagnostics" in mp_cs
     assert "GetCompanionHealthSummary" in mp_cs
     assert "loggedFirstPatchedSample" in mp_cs
+    assert "AnimatedPropertyScanner" in mp_cs
+    assert "ApplyStaticMaterialObfuscation" in mp_cs
 
     ed_cs = (REPO_ROOT / "Editor/Inspector/AvatarShieldConfigEditor.cs").read_text(encoding="utf-8")
     assert "GetCompanionHealthSummary" in ed_cs
     assert "已就绪" in ed_cs
     assert "OasMaterialLibrary" not in ed_cs
-    assert "MemeName" not in ed_cs
+    assert "enableMemeNameObfuscation" in ed_cs
 
-    print("[PASS] Test 2 (Repo HLSL/Shader/LilToonAdapter v1.0.0 .lilcontainer + MaterialPatchPass hooks): verified")
+    print("[PASS] Test 2 (Repo HLSL/Shader/LilToonAdapter v1.1 .lilcontainer + MaterialPatchPass hooks): verified")
 
 
 def main() -> int:

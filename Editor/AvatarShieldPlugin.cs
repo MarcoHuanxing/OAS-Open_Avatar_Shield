@@ -13,7 +13,7 @@ namespace OpenAvatarShield.Editor
 {
     /// <summary>
     /// Top-level NDMF plugin entry for OpenAvatarShield (v1.0.0).
-    /// Dual-Symmetric OSC XTEA-64/128: 56-bit key in external authenticated local vault,
+    /// Key-isolated 56-bit OSC XTEA-64/128: key lives only in the external authenticated local vault,
     /// zero LUTs, zero CRTs, 1-state FX pass-through.
     /// </summary>
     internal sealed class AvatarShieldPlugin : Plugin<AvatarShieldPlugin>
@@ -59,8 +59,24 @@ namespace OpenAvatarShield.Editor
                         metadataUvChannel = src.metadataUvChannel,
                         includeStaticMeshRenderers = src.includeStaticMeshRenderers,
                         encryptMainTextures = src.encryptMainTextures,
+                        isolateMainTexSlot = src.isolateMainTexSlot,
+                        compressEncryptedTextures = src.compressEncryptedTextures,
+                        encryptMeshUv0 = src.encryptMeshUv0,
+                        obfuscateMaterialParams = src.obfuscateMaterialParams,
                         autoAdaptLilToon = src.autoAdaptLilToon,
                         autoSwapUnsupportedShaders = src.autoSwapUnsupportedShaders,
+                        enableMemeNameObfuscation = src.enableMemeNameObfuscation,
+                        memeSkipInPlayMode = src.memeSkipInPlayMode,
+                        memeTokensCsv = src.memeTokensCsv,
+                        memeNameTokenLength = src.memeNameTokenLength,
+                        memeObfuscateBlendShapes = src.memeObfuscateBlendShapes,
+                        preserveMmdBlendShapes = src.preserveMmdBlendShapes,
+                        preserveBaseVisemeAndEyelidBlendShapes = src.preserveBaseVisemeAndEyelidBlendShapes,
+                        memeObfuscateNonBoneObjects = src.memeObfuscateNonBoneObjects,
+                        preserveMmdBodyObject = src.preserveMmdBodyObject,
+                        memeObfuscateAssetNames = src.memeObfuscateAssetNames,
+                        memeObfuscateAnimatorInternals = src.memeObfuscateAnimatorInternals,
+                        memeObfuscateLocalParameters = src.memeObfuscateLocalParameters,
                         injectFxLayer = src.injectFxLayer,
                         randomizeParameterNames = src.randomizeParameterNames,
                         excludedRenderers = src.excludedRenderers ?? Array.Empty<Renderer>()
@@ -133,6 +149,7 @@ namespace OpenAvatarShield.Editor
                 .Then.Run(MaterialPatchPass.Instance)
                 .Then.Run(TextureScramblePass.Instance)
                 .Then.Run(AnimatorKeyPass.Instance)
+                .Then.Run(MemeNameObfuscatePass.Instance)
                 .Then.Run("Log OpenAvatarShield Build Summary", ctx =>
                 {
                     var state = ctx.GetState<ShieldBuildContext>();
@@ -147,12 +164,16 @@ namespace OpenAvatarShield.Editor
                         syncBits = state.Options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? 72 : 64;
                     }
 
+                    string memeSummary = state.Options.enableMemeNameObfuscation
+                        ? $" | Meme(BS={state.MemeRenamedBlendShapes}, Obj={state.MemeRenamedObjects}, Anim={state.MemeRenamedAnimatorItems}, Param={state.MemeRenamedParameters}, Asset={state.MemeRenamedAssets})"
+                        : string.Empty;
+
                     Debug.Log(
-                        $"[OpenAvatarShield] Protected {state.ScrambledMeshCount} mesh(es) ({state.ScrambledVertexCount} vertices), " +
-                        $"encrypted {state.EncryptedTextureCount} texture(s), " +
+                        $"[OpenAvatarShield] Protected {state.ScrambledMeshCount} mesh(es) ({state.ScrambledVertexCount} vertices, UV0={state.UvEncryptedMeshCount}), " +
+                        $"obfuscated {state.ObfuscatedMaterialCount} mat(s), encrypted {state.EncryptedTextureCount} texture(s), " +
                         $"skipped {state.SkippedRendererCount} incompatible renderer(s) | " +
                         $"Blueprint='{state.EffectiveBlueprintId}', 56-bit Key stored ONLY in '{state.VaultSavedPath}', " +
-                        $"Sync Cost={syncBits}/256 bits, CRTs=0, LUTs=0.");
+                        $"Sync Cost={syncBits}/256 bits, CRTs=0, LUTs=0{memeSummary}.");
                 });
         }
 

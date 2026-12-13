@@ -6,7 +6,7 @@
 // ============================================================================
 // OpenAvatarShield (MIT License) — Zero-CRT 16x16 Feistel Texture Decryptor
 // Uses a 4-round 8-bit balanced Feistel bijection on tile indices [0..255] +
-// per-tile 6-way RGB channel permutation + tex2Dgrad half-texel clamped fetch.
+// per-tile 6-way RGB channel permutation + gradient-clamped half-texel fetch.
 // Zero CRTs, zero LUT textures, zero mipmap tile seams!
 // ============================================================================
 
@@ -30,12 +30,40 @@ inline uint OasFeistel8(uint tileIdx, uint k0, uint k1, uint k2, uint k3)
 
 inline fixed3 OasUnpermuteRgb(fixed3 c, uint p)
 {
-    if (p == 1u) return c.rbg;
-    if (p == 2u) return c.grb;
-    if (p == 3u) return c.brg;
-    if (p == 4u) return c.gbr;
-    if (p == 5u) return c.bgr;
-    return c.rgb;
+    return (fixed3)OasUnpermuteRgb3(c, p);
+}
+
+inline float2 OasOscComputeFeistelUv(
+    float2 uv,
+    float4 texelSize,
+    float key0,
+    float key1,
+    float key2,
+    float key3,
+    float key4,
+    float key5,
+    float key6,
+    float key7,
+    float saltLoF,
+    float saltHiF,
+    out uint outPerm)
+{
+    float2 uv01 = frac(uv);
+
+    uint k0, k1, k2, k3;
+    OasExpandOscKey(key0, key1, key2, key3, key4, key5, key6, key7, saltLoF, saltHiF, k0, k1, k2, k3);
+
+    uint tx = (uint)clamp(floor(uv01.x * 16.0), 0.0, 15.0);
+    uint ty = (uint)clamp(floor(uv01.y * 16.0), 0.0, 15.0);
+    uint origIdx = (ty << 4) | tx;
+    uint dstIdx = OasFeistel8(origIdx, k0, k1, k2, k3);
+
+    float2 localUv = frac(uv01 * 16.0);
+    float2 halfPx = 0.5 * texelSize.xy * 16.0;
+    localUv = clamp(localUv, halfPx, 1.0 - halfPx);
+
+    outPerm = (k0 ^ k1 ^ (origIdx * 73u)) % 6u;
+    return (float2((float)(dstIdx & 15u), (float)(dstIdx >> 4)) + localUv) * (1.0 / 16.0);
 }
 
 inline fixed4 OasSampleEncryptedTex2D(
@@ -61,40 +89,14 @@ inline fixed4 OasSampleEncryptedTex2D(
 
     float2 dx = ddx(uv);
     float2 dy = ddy(uv);
-    float2 uv01 = frac(uv);
+    uint cPerm = 0u;
+    float2 dstUv = OasOscComputeFeistelUv(
+        uv, texelSize,
+        key0, key1, key2, key3, key4, key5, key6, key7,
+        saltLoF, saltHiF,
+        cPerm);
 
-    uint l0 = (uint)round(clamp(key0, 0.0, 127.0));
-    uint l1 = (uint)round(clamp(key1, 0.0, 127.0));
-    uint l2 = (uint)round(clamp(key2, 0.0, 127.0));
-    uint l3 = (uint)round(clamp(key3, 0.0, 127.0));
-    uint l4 = (uint)round(clamp(key4, 0.0, 127.0));
-    uint l5 = (uint)round(clamp(key5, 0.0, 127.0));
-    uint l6 = (uint)round(clamp(key6, 0.0, 127.0));
-    uint l7 = (uint)round(clamp(key7, 0.0, 127.0));
-
-    uint kLo = l0 | (l1 << 7) | (l2 << 14) | (l3 << 21);
-    uint kHi = l4 | (l5 << 7) | (l6 << 14) | (l7 << 21);
-    uint saltLo = (uint)round(clamp(saltLoF, 0.0, 16777215.0));
-    uint saltHi = (uint)round(clamp(saltHiF, 0.0, 16777215.0));
-
-    uint k0 = kLo ^ (saltLo << 4);
-    uint k1 = kHi ^ (saltHi << 4);
-    uint k2 = ((kLo << 13) | (kHi >> 15)) ^ 0xA5A5F00Du ^ saltHi;
-    uint k3 = ((kHi << 11) | (kLo >> 17)) ^ 0x5A5A1337u ^ saltLo;
-
-    uint tx = (uint)clamp(floor(uv01.x * 16.0), 0.0, 15.0);
-    uint ty = (uint)clamp(floor(uv01.y * 16.0), 0.0, 15.0);
-    uint origIdx = (ty << 4) | tx;
-    uint dstIdx = OasFeistel8(origIdx, k0, k1, k2, k3);
-
-    float2 localUv = frac(uv01 * 16.0);
-    float2 halfPx = 0.5 * texelSize.xy * 16.0;
-    localUv = clamp(localUv, halfPx, 1.0 - halfPx);
-
-    float2 dstUv = (float2((float)(dstIdx & 15u), (float)(dstIdx >> 4)) + localUv) * (1.0 / 16.0);
     fixed4 enc = tex2Dgrad(tex, dstUv, dx, dy);
-
-    uint cPerm = (k0 ^ k1 ^ (origIdx * 73u)) % 6u;
     return fixed4(OasUnpermuteRgb(enc.rgb, cPerm), enc.a);
 }
 

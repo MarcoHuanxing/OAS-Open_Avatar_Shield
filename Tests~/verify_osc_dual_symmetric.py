@@ -615,7 +615,7 @@ def test_static_repo_integrity() -> None:
         assert forbidden not in osc_hlsl, f"Forbidden float32 +0.5 pattern '{forbidden}' in OpenAvatarShieldOsc.hlsl"
 
     tex_hlsl = (REPO_ROOT / "Shaders/Include/OpenAvatarShieldTex.hlsl").read_text(encoding="utf-8")
-    assert "round(clamp(saltLoF" in tex_hlsl and "round(clamp(saltHiF" in tex_hlsl
+    assert "OasExpandOscKey(" in tex_hlsl
     for forbidden in ("floor(saltLoF + 0.5)", "floor(saltHiF + 0.5)"):
         assert forbidden not in tex_hlsl, f"Forbidden float32 +0.5 pattern '{forbidden}' in OpenAvatarShieldTex.hlsl"
 

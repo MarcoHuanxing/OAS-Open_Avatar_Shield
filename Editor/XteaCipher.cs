@@ -138,6 +138,104 @@ namespace OpenAvatarShield.Editor
                 u2 * scale - 1.0f);
         }
 
+        private static (uint v0, uint v1) Xtea16Raw(uint v0, uint v1, uint k0, uint k1, uint k2, uint k3)
+        {
+            uint sum = 0u;
+            for (int r = 0; r < 16; r++)
+            {
+                v0 = unchecked(v0 + ((((v1 << 4) ^ (v1 >> 5)) + v1) ^ (sum + SelectKey(k0, k1, k2, k3, sum & 3u))));
+                sum = unchecked(sum + Delta);
+                v1 = unchecked(v1 + ((((v0 << 4) ^ (v0 >> 5)) + v0) ^ (sum + SelectKey(k0, k1, k2, k3, (sum >> 11) & 3u))));
+            }
+            return (v0, v1);
+        }
+
+        /// <summary>
+        /// Bit-exact C# mirror of OasOscComputeUv0Delta in OpenAvatarShieldOsc.hlsl.
+        /// Reversible per-vertex UV0 delta in [-0.5, +0.5].
+        /// </summary>
+        public static Vector2 ComputeUv0Delta(uint nonce0, uint nonce1, uint k0, uint k1, uint k2, uint k3)
+        {
+            uint n0 = (nonce0 & 0xFFFFFFu) ^ 0x55AA33u;
+            uint n1 = (nonce1 & 0xFFFFFFu) ^ 0xAA55CCu;
+            var (c0, c1) = Xtea16Raw(n0, n1, k0, k1, k2, k3);
+            uint u0 = c0 & 0x1FFFFFu;
+            uint u1 = c1 & 0x1FFFFFu;
+            const float scale = 1.0f / 2097151.0f;
+            return new Vector2(u0 * scale - 0.5f, u1 * scale - 0.5f);
+        }
+
+        /// <summary>
+        /// Bit-exact C# mirror of OasOscDecryptMainUv in OpenAvatarShieldOsc.hlsl.
+        /// Returns affine (kScale, kOffset) applied to _MainTex scale & offset.
+        /// </summary>
+        public static (Vector2 kScale, Vector2 kOffset) ComputeMainUvTransform(uint k0, uint k1, uint k2, uint k3)
+        {
+            var (c0, c1) = Xtea16Raw(0x4D545354u, 0x13572468u, k0, k1, k2, k3);
+            float sxMag = 0.45f + ((c0 & 0xFFFFu) / 65535.0f) * 1.90f;
+            float syMag = 0.45f + (((c0 >> 16) & 0xFFFFu) / 65535.0f) * 1.90f;
+            float kx = ((c1 & 1u) != 0u) ? -sxMag : sxMag;
+            float ky = ((c1 & 2u) != 0u) ? -syMag : syMag;
+            float ox = (((c1 >> 2) & 0x7FFFu) / 32767.0f) * 4.0f - 2.0f;
+            float oy = (((c1 >> 17) & 0x7FFFu) / 32767.0f) * 4.0f - 2.0f;
+            return (new Vector2(kx, ky), new Vector2(ox, oy));
+        }
+
+        /// <summary>
+        /// Bit-exact C# mirror of OasOscDecryptColor in OpenAvatarShieldOsc.hlsl.
+        /// Works losslessly in both Linear and Gamma color spaces; falls back to permute-only for HDR.
+        /// </summary>
+        public static Color ObfuscateColor(
+            Color origColor,
+            bool isLinearColorSpace,
+            uint slotId,
+            uint k0,
+            uint k1,
+            uint k2,
+            uint k3,
+            out bool usedFlip)
+        {
+            var (c0, c1) = Xtea16Raw(0x434F4C52u ^ slotId, unchecked(Delta * slotId), k0, k1, k2, k3);
+            uint perm = c0 % 6u;
+            uint flip = c1 & 7u;
+            if (flip == 0u)
+            {
+                flip = 5u;
+            }
+
+            Color work = isLinearColorSpace ? origColor.linear : origColor;
+            bool isLdr = work.r >= 0f && work.r <= 1f && work.g >= 0f && work.g <= 1f && work.b >= 0f && work.b <= 1f;
+            usedFlip = isLdr;
+
+            float r = work.r;
+            float g = work.g;
+            float b = work.b;
+            if (isLdr)
+            {
+                if ((flip & 1u) != 0u) r = 1.0f - r;
+                if ((flip & 2u) != 0u) g = 1.0f - g;
+                if ((flip & 4u) != 0u) b = 1.0f - b;
+            }
+
+            Color permuted = PermuteRgbFloat(r, g, b, origColor.a, perm);
+            Color stored = isLinearColorSpace ? permuted.gamma : permuted;
+            stored.a = origColor.a;
+            return stored;
+        }
+
+        internal static Color PermuteRgbFloat(float r, float g, float b, float a, uint p)
+        {
+            switch (p)
+            {
+                case 1u: return new Color(r, b, g, a);
+                case 2u: return new Color(g, r, b, a);
+                case 3u: return new Color(g, b, r, a);
+                case 4u: return new Color(b, r, g, a);
+                case 5u: return new Color(b, g, r, a);
+                default: return new Color(r, g, b, a);
+            }
+        }
+
         /// <summary>
         /// Deterministic 32-bit FNV-1a hash for per-mesh salt derivation.
         /// </summary>

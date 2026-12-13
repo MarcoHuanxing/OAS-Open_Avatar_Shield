@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using nadena.dev.ndmf;
 using UnityEditor;
 using UnityEngine;
@@ -5,12 +6,14 @@ using UnityEngine;
 namespace OpenAvatarShield.Editor
 {
     /// <summary>
-    /// Clones materials on protected renderers purely in memory (zero AssetDatabase writes) and binds
-    /// 56-bit OSC XTEA shader properties (locked at 0 in upload builds) without mutating project assets.
+    /// Clones materials on protected renderers purely in memory (zero AssetDatabase writes), binds
+    /// 56-bit OSC XTEA shader properties (locked at 0 in upload builds), and optionally obfuscates
+    /// static (un-animated) material parameters (_MainTex_ST, _Color) to defeat stock-shader revert.
     /// </summary>
     internal sealed class MaterialPatchPass : Pass<MaterialPatchPass>
     {
         private const string FallbackOscShaderName = "OpenAvatarShield/Toon (OSC XTEA)";
+        public const string MatObfuscatedPropertyName = "_OasMatObfuscated";
 
         public override string DisplayName => "OpenAvatarShield: Bind Shader Parameters & Lock Materials";
 
@@ -78,6 +81,9 @@ namespace OpenAvatarShield.Editor
                 ? Shader.Find(FallbackOscShaderName)
                 : null;
 
+            state.AnimatedMaterialProperties = AnimatedPropertyScanner.CollectAnimatedMaterialProperties(context.AvatarRootObject);
+            var clonedByKey = new Dictionary<(Material src, bool uvEnc), Material>();
+
             string requiredProp = MeshScramblePass.OscSaltLoPropertyName;
             bool loggedStaleLilToonError = false;
             bool loggedFirstPatchedSample = false;
@@ -102,6 +108,7 @@ namespace OpenAvatarShield.Editor
                     continue;
                 }
 
+                bool rendererHasUvEnc = state.UvEncryptedRenderers.Contains(renderer);
                 var patchedMats = new Material[srcMats.Length];
                 for (int i = 0; i < srcMats.Length; i++)
                 {
@@ -112,7 +119,8 @@ namespace OpenAvatarShield.Editor
                         continue;
                     }
 
-                    if (!state.ClonedMaterials.TryGetValue(src, out Material clone))
+                    var cacheKey = (src, rendererHasUvEnc);
+                    if (!clonedByKey.TryGetValue(cacheKey, out Material clone))
                     {
                         Shader targetShader = src.shader;
                         if (!src.HasProperty(requiredProp))
@@ -200,6 +208,23 @@ namespace OpenAvatarShield.Editor
                         {
                             clone.SetFloat(MeshScramblePass.AmpScalePropertyName, 1.0f);
                         }
+                        if (clone.HasProperty(MeshScramblePass.UvEncryptedPropertyName))
+                        {
+                            clone.SetFloat(MeshScramblePass.UvEncryptedPropertyName, rendererHasUvEnc ? 1.0f : 0.0f);
+                        }
+                        if (clone.HasProperty(MatObfuscatedPropertyName))
+                        {
+                            int obfMask = 0;
+                            if (state.Options.obfuscateMaterialParams)
+                            {
+                                obfMask = ApplyStaticMaterialObfuscation(clone, state);
+                                if (obfMask != 0)
+                                {
+                                    state.ObfuscatedMaterialCount++;
+                                }
+                            }
+                            clone.SetFloat(MatObfuscatedPropertyName, (float)obfMask);
+                        }
 
                         if (!loggedFirstPatchedSample)
                         {
@@ -225,7 +250,9 @@ namespace OpenAvatarShield.Editor
 
                         context.AssetSaver.SaveAsset(clone);
                         ObjectRegistry.RegisterReplacedObject(src, clone);
+                        clonedByKey[cacheKey] = clone;
                         state.ClonedMaterials[src] = clone;
+                        state.AllClonedMaterials.Add(clone);
                     }
 
                     patchedMats[i] = clone;
@@ -233,6 +260,45 @@ namespace OpenAvatarShield.Editor
 
                 renderer.sharedMaterials = patchedMats;
             }
+        }
+
+        private static int ApplyStaticMaterialObfuscation(Material mat, ShieldBuildContext state)
+        {
+            int mask = 0;
+            var animProps = state.AnimatedMaterialProperties;
+
+            // Bit 0 (1): _MainTex_ST affine obfuscation (skip if animated, scrolling/rotating, or normal-mapped)
+            bool mainStSafe = !animProps.Contains("_MainTex_ST")
+                && !animProps.Contains("_MainTex")
+                && mat.HasProperty("_MainTex")
+                && (!mat.HasProperty("_MainTex_ScrollRotate") || mat.GetVector("_MainTex_ScrollRotate") == Vector4.zero)
+                && (!mat.HasProperty("_BumpMap") || mat.GetTexture("_BumpMap") == null);
+
+            if (mainStSafe)
+            {
+                Vector2 origScale = mat.GetTextureScale("_MainTex");
+                Vector2 origOffset = mat.GetTextureOffset("_MainTex");
+                var (kScale, kOffset) = XteaCipher.ComputeMainUvTransform(
+                    state.XteaK0, state.XteaK1, state.XteaK2, state.XteaK3);
+                mat.SetTextureScale("_MainTex", new Vector2(origScale.x * kScale.x, origScale.y * kScale.y));
+                mat.SetTextureOffset("_MainTex", new Vector2(origOffset.x * kScale.x + kOffset.x, origOffset.y * kScale.y + kOffset.y));
+                mask |= 1;
+            }
+
+            // Bit 1 (2) or Bit 2 (4): _Color reversible obfuscation (Linear/Gamma exact; HDR permute-only fallback)
+            if (!animProps.Contains("_Color") && mat.HasProperty("_Color"))
+            {
+                Color origColor = mat.GetColor("_Color");
+                bool isLinear = QualitySettings.activeColorSpace == ColorSpace.Linear;
+                Color obfColor = XteaCipher.ObfuscateColor(
+                    origColor, isLinear, 1u,
+                    state.XteaK0, state.XteaK1, state.XteaK2, state.XteaK3,
+                    out bool usedFlip);
+                mat.SetColor("_Color", obfColor);
+                mask |= usedFlip ? 2 : 4;
+            }
+
+            return mask;
         }
     }
 }

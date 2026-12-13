@@ -1,19 +1,22 @@
 using System.Collections.Generic;
 using nadena.dev.ndmf;
 using OpenAvatarShield.Runtime;
+using UnityEditor;
 using UnityEngine;
 
 namespace OpenAvatarShield.Editor
 {
     /// <summary>
-    /// Zero-CRT 16x16 Feistel tile shuffle + per-tile 6-way RGB channel permutation on _MainTex.
-    /// Runs when encryptMainTextures is enabled on cloned materials whose shaders declare
-    /// _OasTexEncrypted. Uses non-destructive GPU blit readback so source texture assets are untouched.
+    /// Zero-CRT 16x16 Feistel tile shuffle + per-tile 6-way RGB channel permutation on main textures.
+    /// Supports both lilToon companion shaders and built-in OpenAvatarShield Toon via _OasMainTex
+    /// slot isolation (placing a tiny 16x16 decoy texture in stock _MainTex) plus optional DXT5
+    /// compression on 64-multiple dimensions so 4x4 compression blocks align with 16x16 Feistel tiles.
     /// </summary>
     internal sealed class TextureScramblePass : Pass<TextureScramblePass>
     {
         public const string TexEncryptedPropertyName = "_OasTexEncrypted";
         public const string MainTexPropertyName = "_MainTex";
+        public const string OasMainTexPropertyName = "_OasMainTex";
 
         public override string DisplayName => "OpenAvatarShield: 0-CRT Feistel Texture Encryption";
 
@@ -24,15 +27,24 @@ namespace OpenAvatarShield.Editor
             {
                 return;
             }
-            if (!state.Options.encryptMainTextures || state.ClonedMaterials.Count == 0)
+            if (!state.Options.encryptMainTextures || state.AllClonedMaterials.Count == 0)
             {
                 return;
             }
 
-            var encryptedBySource = new Dictionary<Texture2D, Texture2D>();
-
-            foreach (var mat in state.ClonedMaterials.Values)
+            if (state.AnimatedMaterialProperties != null && state.AnimatedMaterialProperties.Contains(MainTexPropertyName))
             {
+                Debug.Log(
+                    "[OpenAvatarShield] 检测到模型动画切换了 _MainTex（贴图换装动画），已自动跳过主贴图加密以免破坏动画切换。");
+                return;
+            }
+
+            var encryptedBySource = new Dictionary<Texture2D, Texture2D>();
+            Texture2D sharedDecoyTex = null;
+
+            for (int m = 0; m < state.AllClonedMaterials.Count; m++)
+            {
+                Material mat = state.AllClonedMaterials[m];
                 if (mat == null || !mat.HasProperty(TexEncryptedPropertyName) || !mat.HasProperty(MainTexPropertyName))
                 {
                     continue;
@@ -56,14 +68,36 @@ namespace OpenAvatarShield.Editor
 
                 if (!encryptedBySource.TryGetValue(srcTex, out Texture2D encTex))
                 {
-                    encTex = EncryptTexture2D(srcTex, state.XteaK0, state.XteaK1, state.XteaK2, state.XteaK3);
+                    encTex = EncryptTexture2D(
+                        srcTex,
+                        state.XteaK0,
+                        state.XteaK1,
+                        state.XteaK2,
+                        state.XteaK3,
+                        state.Options.compressEncryptedTextures);
                     context.AssetSaver.SaveAsset(encTex);
                     ObjectRegistry.RegisterReplacedObject(srcTex, encTex);
                     encryptedBySource[srcTex] = encTex;
+                    state.EncryptedTextures.Add(encTex);
                     state.EncryptedTextureCount++;
                 }
 
-                mat.SetTexture(MainTexPropertyName, encTex);
+                if (state.Options.isolateMainTexSlot && mat.HasProperty(OasMainTexPropertyName))
+                {
+                    if (sharedDecoyTex == null)
+                    {
+                        sharedDecoyTex = CreateDecoyTexture(state.OscSaltLo, state.OscSaltHi);
+                        context.AssetSaver.SaveAsset(sharedDecoyTex);
+                        state.EncryptedTextures.Add(sharedDecoyTex);
+                    }
+                    mat.SetTexture(OasMainTexPropertyName, encTex);
+                    mat.SetTexture(MainTexPropertyName, sharedDecoyTex);
+                }
+                else
+                {
+                    mat.SetTexture(MainTexPropertyName, encTex);
+                }
+
                 mat.SetFloat(TexEncryptedPropertyName, 1.0f);
             }
         }
@@ -98,7 +132,40 @@ namespace OpenAvatarShield.Editor
             }
         }
 
-        private static Texture2D EncryptTexture2D(Texture2D src, uint k0, uint k1, uint k2, uint k3)
+        private static Texture2D CreateDecoyTexture(uint saltLo, uint saltHi)
+        {
+            const int size = 16;
+            var pixels = new Color32[size * size];
+            uint h = saltLo ^ (saltHi * 2654435761u) ^ 0x51A7F00Du;
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                h ^= h << 13;
+                h ^= h >> 17;
+                h ^= h << 5;
+                byte r = (byte)(32 + (h & 0x7F));
+                byte g = (byte)(32 + ((h >> 8) & 0x7F));
+                byte b = (byte)(32 + ((h >> 16) & 0x7F));
+                pixels[i] = new Color32(r, g, b, 255);
+            }
+
+            var decoy = new Texture2D(size, size, TextureFormat.RGBA32, mipChain: false, linear: false)
+            {
+                name = "OAS_Decoy_Tex",
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Point
+            };
+            decoy.SetPixels32(pixels);
+            decoy.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+            return decoy;
+        }
+
+        private static Texture2D EncryptTexture2D(
+            Texture2D src,
+            uint k0,
+            uint k1,
+            uint k2,
+            uint k3,
+            bool compress)
         {
             int w = src.width;
             int h = src.height;
@@ -143,7 +210,20 @@ namespace OpenAvatarShield.Editor
                 anisoLevel = src.anisoLevel
             };
             outTex.SetPixels32(dstPixels);
-            outTex.Apply(updateMipmaps: true, makeNoLongerReadable: true);
+
+            bool canCompress = compress && (w % 64) == 0 && (h % 64) == 0;
+            if (canCompress)
+            {
+                // Texture must stay readable until EditorUtility.CompressTexture finishes
+                outTex.Apply(updateMipmaps: true, makeNoLongerReadable: false);
+                EditorUtility.CompressTexture(outTex, TextureFormat.DXT5, TextureCompressionQuality.Normal);
+                outTex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+            }
+            else
+            {
+                outTex.Apply(updateMipmaps: true, makeNoLongerReadable: true);
+            }
+
             return outTex;
         }
 

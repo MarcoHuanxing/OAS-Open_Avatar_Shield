@@ -37,7 +37,6 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
         _OasSaltHi ("OAS Public Salt Hi (24-bit)", Float) = 0
         _OasAmplitudeScale ("OAS Amplitude Scale", Float) = 1.0
         _OasTexEncrypted ("OAS Texture Encrypted", Float) = 0
-        _OasUvEncrypted ("OAS UV0 Encrypted", Float) = 0
         _OasMatObfuscated ("OAS Material Obfuscation Mask", Float) = 0
         [NoScaleOffset] _OasMainTex ("OAS Encrypted MainTex", 2D) = "white" {}
         [Enum(Off, 0, Diagnostics, 1)] _OasDebugMode ("OAS Debug Mode", Float) = 0
@@ -80,7 +79,6 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
             sampler2D _OasMainTex;
             float4 _OasMainTex_TexelSize;
             float _OasTexEncrypted;
-            float _OasUvEncrypted;
             float _OasMatObfuscated;
             float _OasDebugMode;
             fixed4 _Color;
@@ -128,24 +126,8 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
                 OAS_OSC_DECRYPT_VERTEX(v.vertex, v.normal, v.tangent, v.texcoord3);
                 o.oasMeta = v.texcoord3;
 
-                float2 decUv = v.uv;
-                if (_OasUvEncrypted > 0.5)
-                {
-                    OasOscDecryptUv0WithParams(
-                        decUv, v.texcoord3,
-                        _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,
-                        _OasSaltLo, _OasSaltHi);
-                }
-
                 o.pos = UnityObjectToClipPos(v.vertex);
-                o.uv = TRANSFORM_TEX(decUv, _MainTex);
-                if (fmod(floor(_OasMatObfuscated + 0.5), 2.0) >= 0.5)
-                {
-                    o.uv = OasOscDecryptMainUv(
-                        o.uv,
-                        _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,
-                        _OasSaltLo, _OasSaltHi);
-                }
+                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
                 o.worldN = UnityObjectToWorldNormal(v.normal);
                 o.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
                 o.shAmb = ShadeSH9(float4(o.worldN, 1.0));
@@ -166,6 +148,13 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
                 }
 
                 float2 mainUv = i.uv;
+                if (fmod(floor(_OasMatObfuscated + 0.5), 2.0) >= 0.5)
+                {
+                    mainUv = OasOscDecryptMainUv(
+                        mainUv,
+                        _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,
+                        _OasSaltLo, _OasSaltHi);
+                }
 
                 fixed4 texSample = (_OasTexEncrypted > 0.5)
                     ? OasSampleEncryptedTex2D(
@@ -229,7 +218,6 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
             sampler2D _OasMainTex;
             float4 _OasMainTex_TexelSize;
             float _OasTexEncrypted;
-            float _OasUvEncrypted;
             float _OasMatObfuscated;
             fixed4 _Color;
             float _ShadeShift;
@@ -265,24 +253,8 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
 
                 OAS_OSC_DECRYPT_VERTEX(v.vertex, v.normal, v.tangent, v.texcoord3);
 
-                float2 decUv = v.uv;
-                if (_OasUvEncrypted > 0.5)
-                {
-                    OasOscDecryptUv0WithParams(
-                        decUv, v.texcoord3,
-                        _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,
-                        _OasSaltLo, _OasSaltHi);
-                }
-
                 o.pos = UnityObjectToClipPos(v.vertex);
-                o.uv = TRANSFORM_TEX(decUv, _MainTex);
-                if (fmod(floor(_OasMatObfuscated + 0.5), 2.0) >= 0.5)
-                {
-                    o.uv = OasOscDecryptMainUv(
-                        o.uv,
-                        _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,
-                        _OasSaltLo, _OasSaltHi);
-                }
+                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
                 o.worldN = UnityObjectToWorldNormal(v.normal);
                 o.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
                 TRANSFER_VERTEX_TO_FRAGMENT(o);
@@ -293,6 +265,13 @@ Shader "OpenAvatarShield/Toon (OSC XTEA)"
             fixed4 frag(v2f i) : SV_Target
             {
                 float2 mainUv = i.uv;
+                if (fmod(floor(_OasMatObfuscated + 0.5), 2.0) >= 0.5)
+                {
+                    mainUv = OasOscDecryptMainUv(
+                        mainUv,
+                        _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,
+                        _OasSaltLo, _OasSaltHi);
+                }
 
                 fixed4 texSample = (_OasTexEncrypted > 0.5)
                     ? OasSampleEncryptedTex2D(

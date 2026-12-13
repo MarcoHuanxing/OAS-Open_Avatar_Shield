@@ -90,8 +90,8 @@ namespace OpenAvatarShield.Runtime
         [Tooltip("OSC synced parameter prefix (Sync64: <prefix>0..7; Async20: <prefix>D0/D1/G0/G1/WE/En).")]
         public string oscParamPrefix = "OAS_K_";
 
-        [Tooltip("Path to the encrypted local key vault (relative to Unity project root or absolute; unreferenced .json files are never packed into .vrca).")]
-        public string vaultFilePath = "OpenAvatarShieldVault/vault.oas.json";
+        [Tooltip("Directory for per-avatar encrypted key files (<dir>/<blueprintId>.oas.json), relative to Unity project root or absolute; unreferenced .json files are never packed into .vrca.")]
+        public string vaultFilePath = "OpenAvatarShieldVault";
 
         [Tooltip("If enabled, unlocks locally ONLY in Unity Editor Play Mode (Application.isPlaying && !isBuildingPlayer) for quick preview. Upload builds are ALWAYS locked (0.0).")]
         public bool allowPlayModeLocalUnlock = false;
@@ -123,9 +123,6 @@ namespace OpenAvatarShield.Runtime
 
         [Tooltip("Compress 64-multiple encrypted textures with DXT5 (4x4 blocks align with 16x16 Feistel tiles) to prevent 4x VRAM bloat.")]
         public bool compressEncryptedTextures = true;
-
-        [Tooltip("Reversibly encrypt mesh UV0 per-vertex using the 56-bit OSC key; reverting to stock shaders shreds UV mapping.")]
-        public bool encryptMeshUv0 = false;
 
         [Tooltip("Reversibly obfuscate static (un-animated) material parameters (_Color, _MainTex_ST) using the 56-bit OSC key to defeat direct revert to stock lilToon.")]
         public bool obfuscateMaterialParams = false;

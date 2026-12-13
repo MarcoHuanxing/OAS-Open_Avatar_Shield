@@ -34,15 +34,10 @@ namespace OpenAvatarShield.Editor
 
             if (state.AnimatedMaterialProperties != null && state.AnimatedMaterialProperties.Contains(MainTexPropertyName))
             {
-                Debug.Log(
-                    "[OpenAvatarShield] 检测到模型动画切换了 _MainTex（贴图换装动画），已自动跳过主贴图加密以免破坏动画切换。");
                 return;
             }
 
             var encryptedBySource = new Dictionary<Texture2D, Texture2D>();
-            var pixelsBySource = new Dictionary<Texture2D, Color32[]>();
-            var hasAlphaBySource = new Dictionary<Texture2D, bool>();
-            var alphaDecoyBySource = new Dictionary<Texture2D, Texture2D>();
             Texture2D sharedDecoyTex = null;
 
             for (int m = 0; m < state.AllClonedMaterials.Count; m++)
@@ -69,28 +64,10 @@ namespace OpenAvatarShield.Editor
                     continue;
                 }
 
-                if (!pixelsBySource.TryGetValue(srcTex, out Color32[] srcPixels))
-                {
-                    srcPixels = ReadPixelsNonDestructive(srcTex);
-                    pixelsBySource[srcTex] = srcPixels;
-                    hasAlphaBySource[srcTex] = HasMeaningfulAlpha(srcPixels);
-                }
-
-                bool needsAlphaOutlineGuard = IsAlphaCutoutOrTransparentMaterial(mat) && hasAlphaBySource[srcTex];
-                bool hasOasSlot = mat.HasProperty(OasMainTexPropertyName);
-                if (needsAlphaOutlineGuard && !hasOasSlot)
-                {
-                    Debug.LogWarning(
-                        $"[OpenAvatarShield] 跳过透明/镂空材质 '{mat.name}' 的主贴图加密：着色器缺少 '{OasMainTexPropertyName}' 槽位，避免破坏描边与阴影剔除。");
-                    mat.SetFloat(TexEncryptedPropertyName, 0f);
-                    continue;
-                }
-
                 if (!encryptedBySource.TryGetValue(srcTex, out Texture2D encTex))
                 {
                     encTex = EncryptTexture2D(
                         srcTex,
-                        srcPixels,
                         state.XteaK0,
                         state.XteaK1,
                         state.XteaK2,
@@ -103,24 +80,7 @@ namespace OpenAvatarShield.Editor
                     state.EncryptedTextureCount++;
                 }
 
-                if (needsAlphaOutlineGuard && hasOasSlot)
-                {
-                    if (!alphaDecoyBySource.TryGetValue(srcTex, out Texture2D alphaDecoy))
-                    {
-                        alphaDecoy = CreateAlphaPreservingDecoyTexture(
-                            srcTex,
-                            srcPixels,
-                            state.OscSaltLo,
-                            state.OscSaltHi,
-                            state.Options.compressEncryptedTextures);
-                        context.AssetSaver.SaveAsset(alphaDecoy);
-                        state.EncryptedTextures.Add(alphaDecoy);
-                        alphaDecoyBySource[srcTex] = alphaDecoy;
-                    }
-                    mat.SetTexture(OasMainTexPropertyName, encTex);
-                    mat.SetTexture(MainTexPropertyName, alphaDecoy);
-                }
-                else if (state.Options.isolateMainTexSlot && hasOasSlot)
+                if (state.Options.isolateMainTexSlot && mat.HasProperty(OasMainTexPropertyName))
                 {
                     if (sharedDecoyTex == null)
                     {
@@ -197,104 +157,8 @@ namespace OpenAvatarShield.Editor
             return decoy;
         }
 
-        private static bool IsAlphaCutoutOrTransparentMaterial(Material mat)
-        {
-            if (mat == null)
-            {
-                return false;
-            }
-            if (mat.renderQueue >= 2450)
-            {
-                return true;
-            }
-            string shName = mat.shader != null ? mat.shader.name : string.Empty;
-            if (!string.IsNullOrEmpty(shName))
-            {
-                if (shName.IndexOf("Cutout", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    shName.IndexOf("Transparent", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    shName.IndexOf("Fur", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    shName.IndexOf("Refraction", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    shName.IndexOf("Gem", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    shName.IndexOf("FakeShadow", System.StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    return true;
-                }
-            }
-            string renderType = mat.GetTag("RenderType", false, string.Empty);
-            if (!string.IsNullOrEmpty(renderType) &&
-                (renderType.IndexOf("Transparent", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
-                 renderType.IndexOf("Cutout", System.StringComparison.OrdinalIgnoreCase) >= 0))
-            {
-                return true;
-            }
-            return false;
-        }
-
-        private static bool HasMeaningfulAlpha(Color32[] pixels)
-        {
-            if (pixels == null)
-            {
-                return false;
-            }
-            for (int i = 0; i < pixels.Length; i++)
-            {
-                if (pixels[i].a < 250)
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private static Texture2D CreateAlphaPreservingDecoyTexture(
-            Texture2D src,
-            Color32[] srcPixels,
-            uint saltLo,
-            uint saltHi,
-            bool compress)
-        {
-            int w = src.width;
-            int h = src.height;
-            var pixels = new Color32[srcPixels.Length];
-            uint hash = saltLo ^ (saltHi * 2654435761u) ^ 0xA1F4D00Du;
-            for (int i = 0; i < pixels.Length; i++)
-            {
-                hash ^= hash << 13;
-                hash ^= hash >> 17;
-                hash ^= hash << 5;
-                byte r = (byte)(32 + (hash & 0x7F));
-                byte g = (byte)(32 + ((hash >> 8) & 0x7F));
-                byte b = (byte)(32 + ((hash >> 16) & 0x7F));
-                pixels[i] = new Color32(r, g, b, srcPixels[i].a);
-            }
-
-            var decoy = new Texture2D(w, h, TextureFormat.RGBA32, mipChain: true, linear: false)
-            {
-                name = src.name + "_OAS_AlphaDecoy",
-                wrapMode = src.wrapMode,
-                filterMode = src.filterMode,
-                anisoLevel = src.anisoLevel
-            };
-            decoy.SetPixels32(pixels);
-
-            bool canCompress = compress && (w % 4) == 0 && (h % 4) == 0;
-            if (canCompress)
-            {
-                decoy.Apply(updateMipmaps: true, makeNoLongerReadable: false);
-                EditorUtility.CompressTexture(decoy, TextureFormat.DXT5, TextureCompressionQuality.Normal);
-                decoy.Apply(updateMipmaps: false, makeNoLongerReadable: true);
-            }
-            else
-            {
-                decoy.Apply(updateMipmaps: true, makeNoLongerReadable: true);
-            }
-
-            return decoy;
-        }
-
         private static Texture2D EncryptTexture2D(
             Texture2D src,
-            Color32[] srcPixels,
             uint k0,
             uint k1,
             uint k2,
@@ -303,6 +167,7 @@ namespace OpenAvatarShield.Editor
         {
             int w = src.width;
             int h = src.height;
+            Color32[] srcPixels = ReadPixelsNonDestructive(src);
             var dstPixels = new Color32[w * h];
 
             int tileW = w / 16;

@@ -16,8 +16,8 @@ namespace OpenAvatarShield.Editor.Inspector
 
         private static readonly string[] LockedModeLabels =
         {
-            "崩碎网格态（未解锁显示打乱刺猬 · 0 额外同步比特）",
-            "替代模型 + 浮动进度条（未解锁隐藏真身 · 仅 +1 同步比特，内置进度动画）"
+            "崩碎网格态（未解锁显示打乱刺猬）",
+            "替代模型 + 浮动进度条（未解锁隐藏真身，解锁后平滑过渡）"
         };
 
         private bool _foldCore = true;
@@ -95,7 +95,7 @@ namespace OpenAvatarShield.Editor.Inspector
                 $"加密方案: {protoLabel}（密钥仅存本地密钥库，绝不写进 .vrca）\n" +
                 $"未解锁形态: {(config.options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? "替代模型 + 浮动进度条" : "崩碎网格态")}\n" +
                 $"蓝图 ID / avtr_ 加盐: {avtrSaltText}\n" +
-                $"同步参数开销: {syncBits} / 256 bits | 贴图加密: {(config.options.encryptMainTextures ? "已开启" : "关闭")} | UV0/材质混淆: {(config.options.encryptMeshUv0 || config.options.obfuscateMaterialParams ? "已开启" : "关闭")} | 棍木混淆: {(config.options.enableMemeNameObfuscation ? "已开启" : "关闭")}\n" +
+                $"同步参数开销: {syncBits} / 256 bits | 贴图加密: {(config.options.encryptMainTextures ? "已开启" : "关闭")} | 材质参数混淆: {(config.options.obfuscateMaterialParams ? "已开启" : "关闭")} | 棍木混淆: {(config.options.enableMemeNameObfuscation ? "已开启" : "关闭")}\n" +
                 $"显存开销: 0 CRT · 0 LUT 贴图 (0 KB 额外显存)\n" +
                 $"兼容渲染器: {compatibleCount} / {totalRenderers}";
 
@@ -127,8 +127,7 @@ namespace OpenAvatarShield.Editor.Inspector
                 EditorGUILayout.LabelField(lilLabel, EditorStyles.miniLabel);
                 if (GUILayout.Button("生成 / 刷新 lilToon 附带着色器", GUILayout.Width(210)))
                 {
-                    int generated = LilToonAdapter.EnsureCompanionShadersGenerated();
-                    Debug.Log($"[OpenAvatarShield] 已生成 {generated} 个 lilToon 附带着色器。");
+                    LilToonAdapter.EnsureCompanionShadersGenerated();
                 }
                 EditorGUILayout.EndHorizontal();
 
@@ -187,21 +186,19 @@ namespace OpenAvatarShield.Editor.Inspector
                     EditorGUILayout.BeginHorizontal();
                     EditorGUILayout.PropertyField(
                         vaultPathProp,
-                        new GUIContent("密钥库保存路径", "相对 Unity 工程根目录或绝对路径（放到 Assets 内也可，不会被编译进 .vrca）。"));
+                        new GUIContent("密钥文件保存目录", "每个模型会在此目录下单独生成一个 <蓝图ID>.oas.json 密钥文件，便于按模型分发。"));
                     if (GUILayout.Button("选择...", GUILayout.Width(56)))
                     {
                         string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
-                        string currentResolved = VaultCrypto.ResolveSafeVaultPath(vaultPathProp.stringValue);
-                        string initDir = Path.GetDirectoryName(currentResolved);
+                        string initDir = VaultCrypto.ResolveSafeVaultDirectory(vaultPathProp.stringValue);
                         if (string.IsNullOrEmpty(initDir) || !Directory.Exists(initDir))
                         {
                             initDir = projectRoot;
                         }
-                        string picked = EditorUtility.SaveFilePanel(
-                            "选择 OpenAvatarShield 密钥库保存位置",
+                        string picked = EditorUtility.OpenFolderPanel(
+                            "选择 OpenAvatarShield 密钥保存目录",
                             initDir,
-                            "vault.oas.json",
-                            "json");
+                            string.Empty);
                         if (!string.IsNullOrEmpty(picked))
                         {
                             string fullPicked = Path.GetFullPath(picked);
@@ -220,9 +217,9 @@ namespace OpenAvatarShield.Editor.Inspector
                     }
                     if (GUILayout.Button("验证", GUILayout.Width(48)))
                     {
-                        string resolvedCheck = VaultCrypto.ResolveSafeVaultPath(vaultPathProp.stringValue);
+                        string resolvedDir = VaultCrypto.ResolveSafeVaultDirectory(vaultPathProp.stringValue);
                         _vaultVerifyOk = VaultCrypto.VerifyVaultFile(
-                            resolvedCheck,
+                            resolvedDir,
                             newPass,
                             out _,
                             out _,
@@ -235,22 +232,22 @@ namespace OpenAvatarShield.Editor.Inspector
                         EditorGUILayout.HelpBox(_vaultVerifyStatus, _vaultVerifyOk ? MessageType.Info : MessageType.Warning);
                     }
 
-                    string resolvedVault = VaultCrypto.ResolveSafeVaultPath(vaultPathProp.stringValue);
-                    if (VaultCrypto.IsInsideResources(resolvedVault))
+                    string resolvedAvatarVault = VaultCrypto.ResolveAvatarVaultPath(vaultPathProp.stringValue, bpId);
+                    if (VaultCrypto.IsInsideResources(resolvedAvatarVault))
                     {
                         EditorGUILayout.HelpBox(
-                            $"实际保存位置: {resolvedVault}\n路径位于 Resources 文件夹下，建议移出 Resources 以免被打包。",
+                            $"当前模型密钥文件: {resolvedAvatarVault}\n路径位于 Resources 文件夹下，建议移出 Resources 以免被打包。",
                             MessageType.Warning);
                     }
-                    else if (VaultCrypto.IsInsideAssets(resolvedVault))
+                    else if (VaultCrypto.IsInsideAssets(resolvedAvatarVault))
                     {
                         EditorGUILayout.HelpBox(
-                            $"实际保存位置: {resolvedVault}\n位于 Assets 内：未被引用的 .json 不会被编译进 .vrca；分享整个工程或传 Git 时注意排除。",
+                            $"当前模型密钥文件: {resolvedAvatarVault}\n位于 Assets 内：未被引用的 .json 不会被编译进 .vrca；分享整个工程或传 Git 时注意排除。",
                             MessageType.Info);
                     }
                     else
                     {
-                        EditorGUILayout.LabelField($"实际保存位置: {resolvedVault}", EditorStyles.miniLabel);
+                        EditorGUILayout.LabelField($"当前模型密钥文件: {resolvedAvatarVault}", EditorStyles.miniLabel);
                     }
                 }
 
@@ -301,9 +298,9 @@ namespace OpenAvatarShield.Editor.Inspector
                         EditorGUILayout.HelpBox(maHint, MessageType.Info);
                     }
 
-                    DrawProp(opt, "autoCreateProgressBar", "自动生成头顶进度条", "自动在模型上方生成一个发光解密进度条，收到 1-bit Bool 解锁信号后由内置动画平滑推满 0%→100%。");
+                    DrawProp(opt, "autoCreateProgressBar", "自动生成头顶进度条", "自动在模型上方生成一个发光解密进度条，解锁时由内置动画平滑推满 0%→100%。");
                     DrawProp(opt, "customProgressBarRenderer", "自定义进度条渲染器", "可选：拖入你自己的带 _OasProgress 材质的渲染器以替代默认进度条。");
-                    DrawProp(opt, "progressBarDuration", "进度条动画时长（秒）", "收到 1-bit Unlock Bool 后内置进度条从 0% 推满 100% 再切换真身的时长。");
+                    DrawProp(opt, "progressBarDuration", "进度条动画时长（秒）", "触发解锁后内置进度条从 0% 推满 100% 再切换真身的时长。");
                     if (config.options.autoCreateProgressBar && config.options.customProgressBarRenderer == null)
                     {
                         DrawProp(opt, "progressBarLocalOffset", "进度条相对位置", "自动生成进度条相对 Avatar 根节点的局部偏移（米）。");
@@ -342,7 +339,6 @@ namespace OpenAvatarShield.Editor.Inspector
                     DrawProp(opt, "compressEncryptedTextures", "64 倍数贴图启用 DXT5 压缩", "将 64 倍数尺寸的加密贴图压缩为 DXT5（4×4 块与 16×16 Feistel 块严格对齐），避免显存膨胀。");
                     EditorGUI.indentLevel--;
                 }
-                DrawProp(opt, "encryptMeshUv0", "开启网格 UV0 顶点域加密（防倒回原版）", "使用 56-bit 密钥可逆加密顶点 UV0，倒回原版着色器会直接贴图错乱，解锁后无损还原。");
                 DrawProp(opt, "obfuscateMaterialParams", "打乱未动画化的材质参数（_Color / _MainTex_ST）", "自动扫描跳过所有动画曲线涉及的属性，对其余静态 _Color 与 _MainTex_ST 做可逆混淆。");
                 DrawProp(opt, "scrambleAmplitude", "刚性顶点打乱幅度（米）", "未解锁时网格顶点在局部切线空间炸开的幅度，默认 0.35 米。");
                 DrawProp(opt, "maxJointLbsError", "关节 90° 弯曲误差上限（米）", "解析限幅保护，默认 0.001 米（1 毫米），保证弯胳膊弯腿绝不出现裂缝。");

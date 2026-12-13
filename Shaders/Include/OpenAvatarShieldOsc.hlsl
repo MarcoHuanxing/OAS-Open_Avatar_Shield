@@ -151,53 +151,6 @@ inline void OasOscDecryptVertexWithParams(
     positionOS -= (delta.x * N + delta.y * T + delta.z * B);
 }
 
-inline float2 OasOscComputeUv0Delta(
-    float4 oasMeta,
-    float key0,
-    float key1,
-    float key2,
-    float key3,
-    float key4,
-    float key5,
-    float key6,
-    float key7,
-    float saltLoF,
-    float saltHiF)
-{
-    if (oasMeta.w < 0.5)
-    {
-        return float2(0.0, 0.0);
-    }
-
-    uint k0, k1, k2, k3;
-    OasExpandOscKey(key0, key1, key2, key3, key4, key5, key6, key7, saltLoF, saltHiF, k0, k1, k2, k3);
-
-    uint nonce0 = ((uint)round(clamp(oasMeta.x, 0.0, 16777215.0))) ^ 0x55AA33u;
-    uint nonce1 = ((uint)round(clamp(oasMeta.z, 0.0, 16777215.0))) ^ 0xAA55CCu;
-    uint2 c = OasXtea16(nonce0, nonce1, k0, k1, k2, k3);
-
-    uint u0 = c.x & 0x1FFFFFu;
-    uint u1 = c.y & 0x1FFFFFu;
-    return float2((float)u0, (float)u1) * (1.0 / 2097151.0) - 0.5;
-}
-
-inline void OasOscDecryptUv0WithParams(
-    inout float2 uv0,
-    float4 oasMeta,
-    float key0,
-    float key1,
-    float key2,
-    float key3,
-    float key4,
-    float key5,
-    float key6,
-    float key7,
-    float saltLoF,
-    float saltHiF)
-{
-    uv0 -= OasOscComputeUv0Delta(oasMeta, key0, key1, key2, key3, key4, key5, key6, key7, saltLoF, saltHiF);
-}
-
 inline float2 OasOscDecryptMainUv(
     float2 uvMain,
     float key0,

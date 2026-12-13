@@ -30,29 +30,72 @@ namespace OpenAvatarShield.Editor
             public string UpdatedUtc;
         }
 
-        public static string ResolveSafeVaultPath(string configuredPath)
+        public static string SanitizeBlueprintFileName(string blueprintId)
+        {
+            string raw = string.IsNullOrWhiteSpace(blueprintId) ? "avatar" : blueprintId.Trim();
+            var sb = new StringBuilder(raw.Length);
+            char[] invalid = Path.GetInvalidFileNameChars();
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char c = raw[i];
+                bool bad = char.IsWhiteSpace(c) || c == '/' || c == '\\';
+                if (!bad)
+                {
+                    for (int j = 0; j < invalid.Length; j++)
+                    {
+                        if (c == invalid[j])
+                        {
+                            bad = true;
+                            break;
+                        }
+                    }
+                }
+                sb.Append(bad ? '_' : c);
+            }
+            string cleaned = sb.ToString().Trim('_', '.');
+            return string.IsNullOrEmpty(cleaned) ? "avatar" : cleaned;
+        }
+
+        public static string ResolveSafeVaultDirectory(string configuredPath)
         {
             string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
             string raw = string.IsNullOrWhiteSpace(configuredPath)
-                ? "OpenAvatarShieldVault/vault.oas.json"
+                ? "OpenAvatarShieldVault"
                 : configuredPath.Trim().Trim((char)34, '\'');
 
             if (string.IsNullOrWhiteSpace(raw))
             {
-                raw = "OpenAvatarShieldVault/vault.oas.json";
+                raw = "OpenAvatarShieldVault";
             }
 
-            bool trailingSep = raw.EndsWith("/") || raw.EndsWith("\\");
             string fullPath = Path.IsPathRooted(raw)
                 ? Path.GetFullPath(raw)
                 : Path.GetFullPath(Path.Combine(projectRoot, raw));
 
-            if (trailingSep || Directory.Exists(fullPath) || string.IsNullOrEmpty(Path.GetExtension(fullPath)))
+            // Backward compatibility: if an existing scene configured ".../vault.oas.json",
+            // treat its parent folder as the per-avatar key directory.
+            if (fullPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
             {
-                fullPath = Path.Combine(fullPath, "vault.oas.json");
+                string parent = Path.GetDirectoryName(fullPath);
+                if (!string.IsNullOrEmpty(parent))
+                {
+                    return parent;
+                }
             }
 
             return fullPath;
+        }
+
+        public static string ResolveAvatarVaultPath(string configuredPath, string blueprintId)
+        {
+            string dir = ResolveSafeVaultDirectory(configuredPath);
+            string fileName = SanitizeBlueprintFileName(blueprintId) + ".oas.json";
+            return Path.Combine(dir, fileName);
+        }
+
+        public static string ResolveSafeVaultPath(string configuredPath)
+        {
+            return ResolveSafeVaultDirectory(configuredPath);
         }
 
         public static bool IsInsideAssets(string fullPath)
@@ -120,7 +163,8 @@ namespace OpenAvatarShield.Editor
             byte[] ciphertext = HmacSha256CtrXor(encKey, nonce, plaintextBytes);
             byte[] mac = ComputeEntryMac(macKey, bp, prefix, salt, nonce, ciphertext);
 
-            var entries = LoadExistingEntries(vaultAbsPath);
+            // Per-avatar standalone key file: write only this blueprint's entry for clean distribution.
+            var entries = new Dictionary<string, VaultEntryRecord>(StringComparer.Ordinal);
             entries[bp] = new VaultEntryRecord
             {
                 SaltB64 = Convert.ToBase64String(salt),
@@ -142,12 +186,7 @@ namespace OpenAvatarShield.Editor
             if (IsInsideResources(vaultAbsPath))
             {
                 Debug.LogWarning(
-                    $"[OpenAvatarShield] 密钥库路径位于 Resources 文件夹下 ('{vaultAbsPath}')。Unity 会打包 Resources 内文件，建议移出 Resources 目录。");
-            }
-            else if (IsInsideAssets(vaultAbsPath))
-            {
-                Debug.Log(
-                    $"[OpenAvatarShield] 密钥库保存在 Assets 内 ('{vaultAbsPath}')：未被模型引用的 .json 不会被编译进 .vrca；分享整个工程或提交 Git 时请注意排除该文件。");
+                    $"[OpenAvatarShield] 密钥路径位于 Resources 文件夹下 ('{vaultAbsPath}')。Unity 会打包 Resources 内文件，建议移出 Resources 目录。");
             }
 
             File.WriteAllText(vaultAbsPath, SerializeVaultJson(entries), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
@@ -204,7 +243,7 @@ namespace OpenAvatarShield.Editor
         }
 
         public static bool VerifyVaultFile(
-            string vaultAbsPath,
+            string vaultPathOrDir,
             string passphrase,
             out int matchedCount,
             out int totalCount,
@@ -218,68 +257,87 @@ namespace OpenAvatarShield.Editor
                 summary = "当前口令为空，请先输入口令。";
                 return false;
             }
-            if (!File.Exists(vaultAbsPath))
+
+            var filesToCheck = new List<string>();
+            if (Directory.Exists(vaultPathOrDir))
             {
-                summary = "密钥库文件尚未生成（正式上传/构建一次后会自动创建）。";
+                filesToCheck.AddRange(Directory.GetFiles(vaultPathOrDir, "*.oas.json", SearchOption.TopDirectoryOnly));
+            }
+            else if (File.Exists(vaultPathOrDir))
+            {
+                filesToCheck.Add(vaultPathOrDir);
+            }
+
+            if (filesToCheck.Count == 0)
+            {
+                summary = "密钥文件尚未生成（正式上传/构建一次后会自动创建）。";
                 return false;
             }
 
-            var entries = LoadExistingEntries(vaultAbsPath);
-            totalCount = entries.Count;
-            if (totalCount == 0)
-            {
-                summary = "密钥库中暂无蓝图条目。";
-                return false;
-            }
-
-            int iterations = ExtractVaultIterations(vaultAbsPath);
             var matchedBps = new List<string>();
             var failedBps = new List<string>();
 
-            foreach (var kv in entries)
+            foreach (string filePath in filesToCheck)
             {
-                string bp = kv.Key.Trim();
-                var e = kv.Value;
-                try
+                var entries = LoadExistingEntries(filePath);
+                if (entries.Count == 0)
                 {
-                    byte[] salt = Convert.FromBase64String(e.SaltB64);
-                    byte[] nonce = Convert.FromBase64String(e.NonceB64);
-                    byte[] ct = Convert.FromBase64String(e.CiphertextB64);
-                    byte[] expectedMac = Convert.FromBase64String(e.MacB64);
+                    continue;
+                }
 
-                    byte[] masterKey = DeriveMasterKey(passphrase, salt, iterations);
-                    var macKey = new byte[32];
-                    Buffer.BlockCopy(masterKey, 32, macKey, 0, 32);
-                    byte[] actualMac = ComputeEntryMac(macKey, bp, e.ParamPrefix ?? "OAS_K_", salt, nonce, ct);
-
-                    if (FixedTimeEquals(actualMac, expectedMac))
+                int iterations = ExtractVaultIterations(filePath);
+                foreach (var kv in entries)
+                {
+                    totalCount++;
+                    string bp = kv.Key.Trim();
+                    var e = kv.Value;
+                    try
                     {
-                        matchedCount++;
-                        matchedBps.Add(bp);
+                        byte[] salt = Convert.FromBase64String(e.SaltB64);
+                        byte[] nonce = Convert.FromBase64String(e.NonceB64);
+                        byte[] ct = Convert.FromBase64String(e.CiphertextB64);
+                        byte[] expectedMac = Convert.FromBase64String(e.MacB64);
+
+                        byte[] masterKey = DeriveMasterKey(passphrase, salt, iterations);
+                        var macKey = new byte[32];
+                        Buffer.BlockCopy(masterKey, 32, macKey, 0, 32);
+                        byte[] actualMac = ComputeEntryMac(macKey, bp, e.ParamPrefix ?? "OAS_K_", salt, nonce, ct);
+
+                        if (FixedTimeEquals(actualMac, expectedMac))
+                        {
+                            matchedCount++;
+                            matchedBps.Add(bp);
+                        }
+                        else
+                        {
+                            failedBps.Add(bp);
+                        }
                     }
-                    else
+                    catch
                     {
                         failedBps.Add(bp);
                     }
                 }
-                catch
-                {
-                    failedBps.Add(bp);
-                }
+            }
+
+            if (totalCount == 0)
+            {
+                summary = "密钥目录中暂无蓝图条目。";
+                return false;
             }
 
             if (matchedCount == totalCount)
             {
-                summary = $"验证通过：全部 {matchedCount} 个蓝图可正常解锁（{string.Join(", ", matchedBps)}）。";
+                summary = $"验证通过：全部 {matchedCount} 个模型密钥可正常解锁（{string.Join(", ", matchedBps)}）。";
                 return true;
             }
             if (matchedCount > 0)
             {
-                summary = $"部分通过：{matchedCount}/{totalCount} 个蓝图匹配当前口令；其余 {failedBps.Count} 条使用了旧口令（{string.Join(", ", failedBps)}）。";
+                summary = $"部分通过：{matchedCount}/{totalCount} 个模型密钥匹配当前口令；其余 {failedBps.Count} 个使用了旧口令（{string.Join(", ", failedBps)}）。";
                 return true;
             }
 
-            summary = $"验证失败：0/{totalCount} 个蓝图匹配当前口令（{string.Join(", ", failedBps)}）。请核对口令或重新构建覆盖。";
+            summary = $"验证失败：0/{totalCount} 个模型密钥匹配当前口令（{string.Join(", ", failedBps)}）。请核对口令或重新构建覆盖。";
             return false;
         }
 

@@ -184,19 +184,11 @@ namespace OpenAvatarShield.Editor
 #endif
             if (!string.IsNullOrEmpty(assignedId))
             {
-                Debug.Log(
-                    $"[OpenAvatarShield] 空壳预上传已完成！已获取官方蓝图 ID: '{assignedId}'。" +
-                    "请再次点击 VRChat SDK 面板的「Build & Publish」，插件将自动使用该 avtr_ ID 加盐并加密上传完整模型！");
                 EditorUtility.DisplayDialog(
                     "OpenAvatarShield · 已获取官方 avtr_ 蓝图 ID",
                     $"空壳预上传已完成！VRChat SDK 已下发官方蓝图 ID：\n\n{assignedId}\n\n" +
                     "现在请再次点击 VRChat SDK 面板的「Build & Publish」，插件将自动使用该 avtr_ ID 加盐并加密上传你的完整模型。",
                     "知道了");
-            }
-            else
-            {
-                Debug.Log(
-                    "[OpenAvatarShield] 空壳预上传已完成。请确认 Avatar 的 PipelineManager 已填入 avtr_ 蓝图 ID 后，再次点击 Build & Publish 进行正式加密上传。");
             }
         }
 

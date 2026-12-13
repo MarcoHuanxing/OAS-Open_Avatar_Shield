@@ -82,18 +82,10 @@ namespace OpenAvatarShield.Editor
                 : null;
 
             state.AnimatedMaterialProperties = AnimatedPropertyScanner.CollectAnimatedMaterialProperties(context.AvatarRootObject);
-            var clonedByKey = new Dictionary<(Material src, bool uvEnc), Material>();
+            var clonedBySource = new Dictionary<Material, Material>();
 
             string requiredProp = MeshScramblePass.OscSaltLoPropertyName;
             bool loggedStaleLilToonError = false;
-            bool loggedFirstPatchedSample = false;
-
-            if (state.IsPlayMode && !state.Options.allowPlayModeLocalUnlock)
-            {
-                Debug.LogWarning(
-                    "[OpenAvatarShield] 当前未勾选「允许 Play Mode 本地预览解锁」，材质密钥已按锁定态写入 0（Play Mode 下网格保持破碎属正常加密效果）。" +
-                    "如需在 Play Mode 本地预览解锁后的平滑模型，请勾选「允许 Play Mode 本地预览解锁」后重进 Play Mode。");
-            }
 
             foreach (var renderer in state.ProtectedRenderers)
             {
@@ -108,7 +100,6 @@ namespace OpenAvatarShield.Editor
                     continue;
                 }
 
-                bool rendererHasUvEnc = state.UvEncryptedRenderers.Contains(renderer);
                 var patchedMats = new Material[srcMats.Length];
                 for (int i = 0; i < srcMats.Length; i++)
                 {
@@ -119,8 +110,7 @@ namespace OpenAvatarShield.Editor
                         continue;
                     }
 
-                    var cacheKey = (src, rendererHasUvEnc);
-                    if (!clonedByKey.TryGetValue(cacheKey, out Material clone))
+                    if (!clonedBySource.TryGetValue(src, out Material clone))
                     {
                         Shader targetShader = src.shader;
                         if (!src.HasProperty(requiredProp))
@@ -208,10 +198,6 @@ namespace OpenAvatarShield.Editor
                         {
                             clone.SetFloat(MeshScramblePass.AmpScalePropertyName, 1.0f);
                         }
-                        if (clone.HasProperty(MeshScramblePass.UvEncryptedPropertyName))
-                        {
-                            clone.SetFloat(MeshScramblePass.UvEncryptedPropertyName, rendererHasUvEnc ? 1.0f : 0.0f);
-                        }
                         if (clone.HasProperty(MatObfuscatedPropertyName))
                         {
                             int obfMask = 0;
@@ -226,31 +212,9 @@ namespace OpenAvatarShield.Editor
                             clone.SetFloat(MatObfuscatedPropertyName, (float)obfMask);
                         }
 
-                        if (!loggedFirstPatchedSample)
-                        {
-                            loggedFirstPatchedSample = true;
-                            string shPath = clone.shader != null ? AssetDatabase.GetAssetPath(clone.shader) : "null";
-                            float[] gotKeys = new float[8];
-                            for (int b = 0; b < 8; b++)
-                            {
-                                string kp = MeshScramblePass.KeyPropertyName + b;
-                                gotKeys[b] = clone.HasProperty(kp) ? clone.GetFloat(kp) : -1f;
-                            }
-                            float gotSaltLo = clone.HasProperty(MeshScramblePass.OscSaltLoPropertyName)
-                                ? clone.GetFloat(MeshScramblePass.OscSaltLoPropertyName) : -1f;
-                            float gotSaltHi = clone.HasProperty(MeshScramblePass.OscSaltHiPropertyName)
-                                ? clone.GetFloat(MeshScramblePass.OscSaltHiPropertyName) : -1f;
-                            float gotAmp = clone.HasProperty(MeshScramblePass.AmpScalePropertyName)
-                                ? clone.GetFloat(MeshScramblePass.AmpScalePropertyName) : -1f;
-                            Debug.Log(
-                                $"[OpenAvatarShield] 首材质诊断 mat='{clone.name}', shader='{clone.shader?.name}' ('{shPath}'), " +
-                                $"playModeDirectUnlock={playModeDirectUnlock} (IsPlayMode={state.IsPlayMode}, allowPlayModeLocalUnlock={state.Options.allowPlayModeLocalUnlock}), " +
-                                $"Keys=[{string.Join(",", gotKeys)}] (expected=[{string.Join(",", state.OscKeyLimbs)}]), Salt=({gotSaltLo},{gotSaltHi}), AmpScale={gotAmp}");
-                        }
-
                         context.AssetSaver.SaveAsset(clone);
                         ObjectRegistry.RegisterReplacedObject(src, clone);
-                        clonedByKey[cacheKey] = clone;
+                        clonedBySource[src] = clone;
                         state.ClonedMaterials[src] = clone;
                         state.AllClonedMaterials.Add(clone);
                     }
@@ -267,13 +231,11 @@ namespace OpenAvatarShield.Editor
             int mask = 0;
             var animProps = state.AnimatedMaterialProperties;
 
-            // Bit 0 (1): _MainTex_ST affine obfuscation (skip if animated, non-UV0, scrolling/rotating, or normal-mapped)
+            // Bit 0 (1): _MainTex_ST affine obfuscation (skip if animated, scrolling/rotating, or normal-mapped)
             bool mainStSafe = !animProps.Contains("_MainTex_ST")
                 && !animProps.Contains("_MainTex")
                 && mat.HasProperty("_MainTex")
-                && (!mat.HasProperty("_MainTex_UVMode") || Mathf.Abs(mat.GetFloat("_MainTex_UVMode")) < 0.5f)
                 && (!mat.HasProperty("_MainTex_ScrollRotate") || mat.GetVector("_MainTex_ScrollRotate") == Vector4.zero)
-                && (!mat.HasProperty("_OutlineTex_ScrollRotate") || mat.GetVector("_OutlineTex_ScrollRotate") == Vector4.zero)
                 && (!mat.HasProperty("_BumpMap") || mat.GetTexture("_BumpMap") == null);
 
             if (mainStSafe)

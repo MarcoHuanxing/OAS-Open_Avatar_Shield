@@ -1,6 +1,6 @@
 # OpenAvatarShield 系统架构与技术白皮书 (`v1.0.0`)
 
-本文档面向开发者与进阶用户，详细说明 OpenAvatarShield 的零 CRT 密码学设计、`avtr_` 蓝图加盐机制、骨骼缩放补偿数学、0-CRT 贴图/UV0/材质防回退方案、棍木全量混淆白名单体系及安全边界。
+本文档面向开发者与进阶用户，详细说明 OpenAvatarShield 的零 CRT 密码学设计、`avtr_` 蓝图加盐机制、骨骼缩放补偿数学、0-CRT 贴图与材质防回退方案、棍木全量混淆白名单体系及安全边界。
 
 ---
 
@@ -8,12 +8,12 @@
 
 | 维度 | **OpenAvatarShield v1.0.0 (`OSC XTEA`)** |
 | --- | --- |
-| **密钥存放位置** | **仅存佩戴者本地认证加密密钥库（绝不入包）** |
+| **密钥存放位置** | **按模型独立保存 `<蓝图ID>.oas.json`（绝不入 `.vrca`）** |
 | **离线防盗强度** | **$2^{56}$ 密码学隔离 + `avtr_` HMAC 加盐（无密钥离线不可解）** |
-| **运行时蓝图校验** | **支持（OSC `9001` `/avatar/change` 实时校验并参与 HMAC 派生）** |
+| **运行时蓝图校验** | **支持（OSC `9001` `/avatar/change` + VRChat 日志/缓存自动识别）** |
 | **CRT / LUT 显存** | **0 KB（0 CRT，0 LUT 贴图）** |
-| **同步参数预算** | **64 / 256 bits（Fallback + 进度条 65 bits；`feat/async-20bit-sync` 分支支持 20 / 256 bits）** |
-| **FX 状态机结构** | **1 FX 层 / 1 状态 / 0 转移 / 0 Driver（Sync64 直传）** |
+| **同步参数预算** | **20 / 256 bits（异步 TDM 默认）或 64 / 256 bits（同步直传）** |
+| **FX 状态机结构** | **Sync64：1 层 1 状态直传；Async20：2 层 AAP 锁存（0 CRT）** |
 | **渲染器侵入性** | **保留原生 `SkinnedMeshRenderer` 与 BlendShape** |
 
 ---
@@ -23,24 +23,24 @@
 ```mermaid
 flowchart LR
     subgraph PC["佩戴者本地电脑 (绝不进入 .vrca)"]
-        V["vault.oas.json\nPBKDF2-HMAC-SHA256 (200k)\n+ HMAC-SHA256-CTR + Encrypt-then-MAC\n保存 raw_limbs + avtr_salted"] --> APP["OSC 解锁助手\n监听 UDP 9001 /avatar/change"]
-        APP -->|"effective_limbs = HMAC-SHA256(raw_limbs,\n'OAS_AVTR_SALT_V1|' + live_avtr_id)"| SEND["发送 8x 7-bit Quantized Floats\n/avatar/parameters/OAS_K_0..7"]
+        V["<blueprintId>.oas.json\nPBKDF2-HMAC-SHA256 (200k)\n+ HMAC-SHA256-CTR + Encrypt-then-MAC\n保存 raw_limbs + sync_mode + avtr_salted"] --> APP["OSC 解锁助手\n自动识别 avtr_ · 动态切换 20-bit/64-bit"]
+        APP -->|"effective_limbs = HMAC-SHA256(raw_limbs,\n'OAS_AVTR_SALT_V1|' + live_avtr_id)"| SEND["OSC 发送（20-bit TDM 轮播 / 64-bit 直传）"]
     end
 
-    VRC9001["VRChat OSC (UDP 9001)\n实时广播当前 blueprintId (avtr_...)"] --> APP
+    VRC9001["VRChat OSC (UDP 9001) + output_log\n实时广播/识别当前 blueprintId (avtr_...)"] --> APP
     SEND --> VRC9000["VRChat OSC (UDP 9000)"]
 
     subgraph AVATAR[".vrca 模型端 (不含任何密钥)"]
-        VRC9000 --> FX["FX 极简透传层\n1 层 / 1 状态 (WD ON) / m_NormalizedBlendValues=false\nDirect BlendTree (8x Simple1D) -> _OasKey0..7"]
-        FX --> VS["OpenAvatarShieldOsc.hlsl + Tex.hlsl (SM 4.0)\n16 轮 XTEA-64/128 顶点/UV0/材质还原\n+ 16x16 Feistel 0-CRT 贴图还原"]
+        VRC9000 --> FX["FX 驱动层\nAsync20 AAP 锁存 / Sync64 直传 -> _OasKey0..7"]
+        FX --> VS["OpenAvatarShieldOsc.hlsl + Tex.hlsl (SM 4.0)\n16 轮 XTEA-64/128 顶点与材质还原\n+ 16x16 Feistel 0-CRT 贴图还原"]
     end
 ```
 
 ### 2.1 `avtr_` 蓝图 ID 三重加盐与两步空壳预注册
 为防止密钥复用（例如多个模型使用相同基础密钥或条目被复制到其他蓝图）导致连带泄露，启用 `bindBlueprintSalt = true` 后，官方 `avtr_` 蓝图 ID 会进入三处密码学派生：
 1. **运行时密钥派生（KDF）**：
-   - 构建期生成随机 56-bit `rawLimbs`（8 × 7-bit），仅将 `rawLimbs` 写入本地 `vault.oas.json`（标记 `avtr_salted: true`）。
-   - 实际用于加密网格/贴图/UV0/材质参数与 GPU 解密的 56-bit 有效密钥由 `HMAC-SHA256(key=rawLimbs[0..7], msg="OAS_AVTR_SALT_V1|" + blueprintId)` 截取前 8 字节低 7 位得到（单向不可逆）。
+   - 构建期生成随机 56-bit `rawLimbs`（8 × 7-bit），仅将 `rawLimbs` 写入按模型独立的 `<蓝图ID>.oas.json`（标记 `avtr_salted: true` 与 `sync_mode`）。
+   - 实际用于加密网格/贴图/材质参数与 GPU 解密的 56-bit 有效密钥由 `HMAC-SHA256(key=rawLimbs[0..7], msg="OAS_AVTR_SALT_V1|" + blueprintId)` 截取前 8 字节低 7 位得到（单向不可逆）。
    - 运行时 OSC 助手收到 VRChat 广播的实时 `/avatar/change` `avtr_...` 后，现场用该实时 ID 计算 `effective_limbs` 再下发。若有人将模型重传至新 `avtr_` ID 或套用他人的密钥库条目，派生结果完全雪崩失效。
 2. **48-bit 公共盐混合**：`SHA-256("OAS_BP_PUB_SALT_V1|" + blueprintId)` 前 6 字节按位异或混入 `_OasSaltLo` / `_OasSaltHi`（各 24-bit，IEEE-754 float32 严格无损整数）。
 3. **逐网格 Nonce 盐绑定**：`meshSalt = Fnv1a32(blueprintId + "|" + rendererName + "|" + meshName)`。
@@ -58,13 +58,13 @@ flowchart LR
 - **绑定姿态骨骼缩放自适应补偿**：构建期对每根骨骼计算线性矩阵 $M_b = (\text{bone.localToWorldMatrix} \cdot \text{bindpose}_b)_{3\times 3}$，对每个顶点加权合成 $A_i = \sum_k w_{ik} M_{b_k}$：
   - 若 $\det(A_i) \le 10^{-6}$（零缩放或负缩放镜像骨骼），安全跳过该顶点。
   - 在蒙皮后空间构造正交切线基 $(N_i, T_i, B_i)$，并通过 $A_i^{-1}$ 反向预补偿写入网格顶点，保证任意等比缩放（`0.01x` ~ `100x`）还原误差 $< 10^{-6}\text{ m}$；对非等比缩放骨骼按 $\|N_{\text{dir}} - N_{\text{invT}}\|$ 施加各向异性误差上限。
-- **多材质子网格与退化切线守卫**：对同一渲染器内混用未适配着色器的子网格，自动跳过未适配槽位顶点（标记 `oasMeta.w = 0`）；同时拒绝退化法线（`nLenSq < 1e-4`）、退化/共线切线（`tLenSq < 1e-4`）及无效切线手性（`|tangent.w| < 0.5`）的细微面部/嘴部/睫毛/眼高光顶点，并收紧 BlendShape 法线/切线增量检测阈值至 `1e-10`，防止描边与细小网格出现局部炸刺。
+- **多材质子网格守卫**：对同一渲染器内混用未适配着色器的子网格，自动跳过未适配槽位顶点（标记 `oasMeta.w = 0`），保证不会出现未解密子网格。
 
 ---
 
-## 3.1 1-bit Bool 内置进度条与替代模型骨骼合并（`FallbackPreparePass`）
+## 3.1 内置进度条与替代模型骨骼合并（`FallbackPreparePass`）
 
-- **1-bit Bool 触发内置进度条动画**：在 `FallbackAndProgressBar` 模式下，使用单个 1-bit 同步 Bool（`<prefix>Unlock`）取代旧版 8-bit Float，Sync64 总同步预算由 72 bits 降至 **65 / 256 bits**（省 7 bits）。`OAS_FallbackPresentation` 状态机采用 3 状态（`Locked -> Unlocking -> Unlocked`）：收到 `Unlock = true` 后播放内置非循环动画 `OAS_Fallback_UnlockAnim`（时长 `progressBarDuration` 可配，平滑驱动 `material._OasProgress` 从 `0 -> 1`），播完通过 `hasExitTime = true, exitTime = 1.0` 自动切入 `Unlocked` 隐藏替代模型与进度条；若途中 `Unlock = false` 则零延迟切回 `Locked`。
+- **内置进度条动画**：在 `FallbackAndProgressBar` 模式下，`OAS_FallbackPresentation` 状态机在解锁时驱动内置进度条 `material._OasProgress` 从 `0 -> 1` 平滑推满后自动切入 `Unlocked` 隐藏替代模型与进度条；锁定则零延迟切回 `Locked`。
 - **Modular Avatar Merge Armature 自动骨骼合并**：`FallbackPreparePass` 在 `BuildPhase.Transforming` 且 `.BeforePlugin("nadena.dev.modular-avatar")` 运行。对于含 `SkinnedMeshRenderer` 的完整人形替代模型（如 VRC 默认机器人或自定义人形 Prefab）：
   1. 先于清理 `Animator` 前提取 Humanoid 骨骼映射，并通过 `AlignFallbackHierarchyToHost` 自动对齐骨骼名称及缺失的中间骨骼（如 `UpperChest`）；
   2. 检测到 Modular Avatar 时通过反射挂载 `ModularAvatarMergeArmature` 合并到宿主 Armature/Hips（零硬编译依赖）；未安装 MA 时自动回退到内置 `MergeFallbackArmatureNative` 重绑 `bones`/`bindposes`；
@@ -72,14 +72,12 @@ flowchart LR
 
 ---
 
-## 4. 0-CRT 贴图加密、UV0 加密与静态材质参数防回退
+## 4. 0-CRT 贴图加密与静态材质参数防回退
 
 1. **0-CRT 16×16 Feistel 贴图加密（`TextureScramblePass` + `OpenAvatarShieldTex.hlsl`）**：
    - 使用 4 轮 8-bit 平衡 Feistel 双射洗牌 `16×16` 图块 + 每块 6 向 RGB 通道置乱 + GPU `LIL_SAMPLE_2D_GRAD` / `tex2Dgrad` 半像素钳位采样（零 CRT、零接缝）。
-   - **槽位隔离（`isolateMainTexSlot`）**：对不透明材质，将加密主贴图放入 `_OasMainTex`，原版 `_MainTex` 槽位仅放 16×16 占位噪点图；对 Cutout/Transparent 等含 Alpha 镂空的材质，自动为 `_MainTex` 生成「随机噪点 RGB + 真实 Alpha」防回退占位图，既不泄露任何 RGB 贴图内容，又保证 lilToon 的 Outline / ShadowCaster Pass 裁剪轮廓完全正确。64 倍数尺寸贴图自动使用 `DXT5` 压缩（4×4 压缩块与 16×16 Feistel 块边界严格对齐，避免 4 倍显存膨胀）。
-2. **UV0 顶点域可逆加密（`encryptMeshUv0`）**：
-   - 使用 16 轮 XTEA（域分离常量 `0x55AA33` / `0xAA55CC`）为每个受保护顶点生成 `[-0.5, +0.5]` 偏移，CPU 端加到 `uv0`，GPU 端在顶点着色器减去并同步更新 `uvMain -= delta * _MainTex_ST.xy`。倒回原版着色器后 UV 彻底碎裂。
-3. **静态材质参数可逆混淆（`obfuscateMaterialParams`）**：
+   - **槽位隔离（`isolateMainTexSlot`）**：将加密主贴图放入 `_OasMainTex`，原版 `_MainTex` 槽位仅放 16×16 占位噪点图。64 倍数尺寸贴图自动使用 `DXT5` 压缩（4×4 压缩块与 16×16 Feistel 块边界严格对齐，避免 4 倍显存膨胀）。
+2. **静态材质参数可逆混淆（`obfuscateMaterialParams`）**：
    - `AnimatedPropertyScanner` 自动扫描所有 Playable Layer `AnimationClip`（含 float 曲线与 `ObjectReferenceCurve`），跳过任何被动画驱动的属性。
    - 对未动画化的 `_MainTex_ST` 做可逆仿射变换，对未动画化的 `_Color` 在 Linear/Gamma 色彩空间中执行通道翻转 + 6 向 RGB 置乱（纯白 `(1,1,1)` 必然变色；HDR 颜色自动降级为纯置乱），以位掩码写入 `_OasMatObfuscated`。
 
@@ -93,17 +91,7 @@ flowchart LR
 
 ---
 
-## 6. 自动化验证测试
+## 6. 坦诚的安全边界声明
 
-```bash
-python3 Tests~/verify_osc_dual_symmetric.py   # 密钥库 + avtr_ 加盐 + UDP OSC + XTEA/LBS/骨骼缩放补偿 + 静态校验
-python3 Tests~/verify_liltoon_adapter.py      # lilToon v1.2 无损附带宏 + 描边修复 + UV3/UV4 校验
-python3 Tests~/verify_features.py             # Feistel 贴图 + UV0/材质防回退 + 棍木混淆 + isFriend + UI/EXE 工具链校验
-```
-
----
-
-## 7. 坦诚的安全边界声明
-
-- **离线 `.vrca` 窃取**：56-bit 密钥从未进入 `.vrca` 文件，且经 `avtr_` HMAC 加盐绑定，离线获取 `.vrca` 无法静态还原网格、贴图、UV0 与被混淆材质参数。
+- **离线 `.vrca` 窃取**：56-bit 密钥从未进入 `.vrca` 文件，且经 `avtr_` HMAC 加盐绑定，离线获取 `.vrca` 无法静态还原网格、贴图与被混淆材质参数。
 - **在线同房边界**：佩戴者开启 OSC 解锁并身处 VRChat 房间时，VRChat 网络层必须将同步参数分发给同房客户端以完成正常渲染；建议在陌生公共房点击「一键上锁」或启用「仅好友可见」守卫，并可随时重新上传自动轮换密钥。

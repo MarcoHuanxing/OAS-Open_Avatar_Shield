@@ -34,21 +34,23 @@ import oas_osc_companion as osc  # noqa: E402
 
 
 def resolve_default_vault_path() -> str:
-    """Locate OpenAvatarShieldVault/vault.oas.json cleanly both from source and PyInstaller EXE."""
+    """Locate OpenAvatarShieldVault directory cleanly both from source and PyInstaller EXE."""
     candidates = [
-        Path.cwd() / "OpenAvatarShieldVault" / "vault.oas.json",
-        APP_DIR / "OpenAvatarShieldVault" / "vault.oas.json",
-        APP_DIR.parent / "OpenAvatarShieldVault" / "vault.oas.json",
-        APP_DIR.parent.parent / "OpenAvatarShieldVault" / "vault.oas.json",
+        Path.cwd() / "OpenAvatarShieldVault",
+        APP_DIR / "OpenAvatarShieldVault",
+        APP_DIR.parent / "OpenAvatarShieldVault",
+        APP_DIR.parent.parent / "OpenAvatarShieldVault",
     ]
     for cand in candidates:
-        if cand.is_file():
+        if cand.is_dir():
             return str(cand)
-    return str(APP_DIR / "OpenAvatarShieldVault" / "vault.oas.json")
+    return str(APP_DIR / "OpenAvatarShieldVault")
 
 
 def resolve_default_friends_path(vault_path: str) -> str:
-    return str(Path(vault_path).resolve().parent / "friends.oas.json")
+    p = Path(vault_path).resolve()
+    base_dir = p.parent if p.name.lower().endswith(".json") else p
+    return str(base_dir / "friends.oas.json")
 
 
 # ---------------------------------------------------------------------------
@@ -58,7 +60,7 @@ class CompanionController:
     def __init__(
         self,
         *,
-        vault_path: str = "OpenAvatarShieldVault/vault.oas.json",
+        vault_path: str = "OpenAvatarShieldVault",
         friends_path: str = "OpenAvatarShieldVault/friends.oas.json",
         listen_port: int = 9001,
         send_port: int = 9000,
@@ -113,8 +115,11 @@ class CompanionController:
         with self._lock:
             self.vault_path = clean_path
             self.keys = loaded
-            if self.daemon is not None:
-                self.daemon.keys_by_blueprint = loaded
+            d = self.daemon
+            if d is not None:
+                d.keys_by_blueprint = loaded
+        if d is not None:
+            d.try_auto_detect_current_avatar()
         return {
             "ok": True,
             "blueprints": sorted(loaded.keys()),
@@ -204,6 +209,14 @@ class CompanionController:
                 "running": running,
                 "vault_path": self.vault_path,
                 "blueprints": sorted(self.keys.keys()),
+                "blueprint_meta": {
+                    bp: {
+                        "sync_mode": info.get("sync_mode", "sync64"),
+                        "avtr_salted": bool(info.get("avtr_salted", False)),
+                        "source_file": info.get("source_file", ""),
+                    }
+                    for bp, info in self.keys.items()
+                },
                 "listen_port": self.bound_listen_port if running else self.listen_port,
                 "send_port": self.send_port,
                 "refresh_interval": self.refresh_interval,
@@ -377,22 +390,30 @@ def run_ctk_gui(controller: CompanionController) -> None:
 
     ctk.CTkLabel(
         vault_card,
-        text="1. 本地加密密钥库 (vault.oas.json · 绝不写入 .vrca)",
+        text="1. 本地加密密钥（目录或单模型 .oas.json · 绝不写入 .vrca）",
         font=ctk.CTkFont(family=FONT, size=14, weight="bold"),
     ).grid(row=0, column=0, columnspan=3, sticky="w", padx=16, pady=(14, 10))
 
     vault_var = ctk.StringVar(value=controller.vault_path)
     pass_var = ctk.StringVar(value="")
 
-    ctk.CTkLabel(vault_card, text="密钥库路径", font=ctk.CTkFont(family=FONT, size=12)).grid(row=1, column=0, sticky="w", padx=(16, 8), pady=6)
+    ctk.CTkLabel(vault_card, text="密钥目录/文件", font=ctk.CTkFont(family=FONT, size=12)).grid(row=1, column=0, sticky="w", padx=(16, 8), pady=6)
     ctk.CTkEntry(vault_card, textvariable=vault_var, height=36, corner_radius=8).grid(row=1, column=1, sticky="ew", padx=4, pady=6)
 
-    def browse_vault() -> None:
-        p = filedialog.askopenfilename(title="选择 vault.oas.json", filetypes=[("OAS Vault", "*.json"), ("All", "*.*")])
+    def browse_vault_dir() -> None:
+        d = filedialog.askdirectory(title="选择 OpenAvatarShield 密钥目录")
+        if d:
+            vault_var.set(d)
+
+    def browse_vault_file() -> None:
+        p = filedialog.askopenfilename(title="选择单个模型密钥 .oas.json", filetypes=[("OAS Key", "*.oas.json *.json"), ("All", "*.*")])
         if p:
             vault_var.set(p)
 
-    ctk.CTkButton(vault_card, text="浏览...", width=84, height=36, corner_radius=8, fg_color="#334155", hover_color="#475569", command=browse_vault).grid(row=1, column=2, padx=(6, 16), pady=6)
+    browse_row = ctk.CTkFrame(vault_card, fg_color="transparent")
+    browse_row.grid(row=1, column=2, padx=(6, 16), pady=6, sticky="e")
+    ctk.CTkButton(browse_row, text="选目录", width=66, height=36, corner_radius=8, fg_color="#334155", hover_color="#475569", command=browse_vault_dir).pack(side="left", padx=(0, 6))
+    ctk.CTkButton(browse_row, text="选单文件", width=74, height=36, corner_radius=8, fg_color="#334155", hover_color="#475569", command=browse_vault_file).pack(side="left")
 
     ctk.CTkLabel(vault_card, text="解锁口令", font=ctk.CTkFont(family=FONT, size=12)).grid(row=2, column=0, sticky="w", padx=(16, 8), pady=(6, 14))
     pw_wrap = ctk.CTkFrame(vault_card, fg_color="transparent")
@@ -756,20 +777,26 @@ def run_tk_gui(controller: CompanionController) -> None:
 
     vault_card = ttk.Frame(tab_main, style="Card.TFrame", padding=12)
     vault_card.pack(fill="x", pady=(0, 10))
-    ttk.Label(vault_card, text="1. 本地加密密钥库 (vault.oas.json · 绝不入 .vrca)", style="Card.TLabel", font=(font_family, 10, "bold")).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 8))
+    ttk.Label(vault_card, text="1. 本地加密密钥（目录或单模型 .oas.json · 绝不入 .vrca）", style="Card.TLabel", font=(font_family, 10, "bold")).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 8))
 
     vault_var = tk.StringVar(value=controller.vault_path)
     pass_var = tk.StringVar(value="")
 
-    ttk.Label(vault_card, text="密钥库路径:", style="Card.TLabel").grid(row=1, column=0, sticky="w", padx=(0, 6))
-    tk.Entry(vault_card, textvariable=vault_var, bg="#0b1220", fg=FG, insertbackground=FG, width=56).grid(row=1, column=1, sticky="ew", padx=4)
+    ttk.Label(vault_card, text="密钥目录/文件:", style="Card.TLabel").grid(row=1, column=0, sticky="w", padx=(0, 6))
+    tk.Entry(vault_card, textvariable=vault_var, bg="#0b1220", fg=FG, insertbackground=FG, width=50).grid(row=1, column=1, sticky="ew", padx=4)
 
-    def browse_vault() -> None:
-        p = filedialog.askopenfilename(title="选择 vault.oas.json", filetypes=[("OAS Vault", "*.json"), ("All", "*.*")])
+    def browse_vault_dir() -> None:
+        d = filedialog.askdirectory(title="选择 OpenAvatarShield 密钥目录")
+        if d:
+            vault_var.set(d)
+
+    def browse_vault_file() -> None:
+        p = filedialog.askopenfilename(title="选择单个模型密钥 .oas.json", filetypes=[("OAS Key", "*.oas.json *.json"), ("All", "*.*")])
         if p:
             vault_var.set(p)
 
-    tk.Button(vault_card, text="浏览...", command=browse_vault, bg="#334155", fg=FG, relief="flat", padx=10).grid(row=1, column=2, padx=4)
+    tk.Button(vault_card, text="选目录", command=browse_vault_dir, bg="#334155", fg=FG, relief="flat", padx=8).grid(row=1, column=2, padx=2)
+    tk.Button(vault_card, text="选文件", command=browse_vault_file, bg="#334155", fg=FG, relief="flat", padx=8).grid(row=1, column=3, padx=2)
 
     ttk.Label(vault_card, text="解锁口令:", style="Card.TLabel").grid(row=2, column=0, sticky="w", padx=(0, 6), pady=(8, 0))
     pass_row = ttk.Frame(vault_card, style="Card.TFrame")
@@ -1060,9 +1087,9 @@ WEB_DASHBOARD_HTML = """<!doctype html>
     </div>
 
     <div class="card">
-      <h2>1. 本地加密密钥库 (vault.oas.json · 绝不写入 .vrca)</h2>
+      <h2>1. 本地加密密钥（目录或单模型 .oas.json · 绝不写入 .vrca）</h2>
       <div class="row">
-        <input id="vp" value="OpenAvatarShieldVault/vault.oas.json" style="flex:1" placeholder="vault.oas.json 路径">
+        <input id="vp" value="OpenAvatarShieldVault" style="flex:1" placeholder="密钥目录路径或单个 <蓝图ID>.oas.json 路径">
       </div>
       <div class="row">
         <input id="pw" type="password" style="flex:1" placeholder="输入与 Unity Inspector 一致的本地口令">
@@ -1198,10 +1225,18 @@ async function refresh(){
   document.getElementById('bar').style.width = pct + '%';
   document.getElementById('fo').checked = s.friend_only_auto_lock;
   const sel = document.getElementById('bpSel');
-  if(sel.options.length !== s.blueprints.length){
+  const prevSig = sel.dataset.sig || '';
+  const nextSig = s.blueprints.join('|');
+  if(prevSig !== nextSig){
+    sel.dataset.sig = nextSig;
+    const meta = s.blueprint_meta || {};
     sel.innerHTML = s.blueprints.length
-      ? s.blueprints.map(b=>`<option value="${b}">${b}</option>`).join('')
-      : '<option value="">(请先解锁密钥库)</option>';
+      ? s.blueprints.map(b=>{
+          const m = meta[b] || {};
+          const badge = m.sync_mode === 'async20' ? '20-bit' : '64-bit';
+          return `<option value="${b}">${b} [${badge}]</option>`;
+        }).join('')
+      : '<option value="">(请先解锁密钥)</option>';
   }
   const tbody = document.getElementById('playersBody');
   tbody.innerHTML = s.room_players.length

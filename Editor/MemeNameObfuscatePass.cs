@@ -113,7 +113,6 @@ namespace OpenAvatarShield.Editor
             var options = state.Options;
             if (state.IsPlayMode && options.memeSkipInPlayMode)
             {
-                Debug.Log("[OpenAvatarShield] 棍木混淆已在 Play Mode 下跳过（默认仅正式上传生效；取消勾选「Play Mode 跳过棍木混淆」可本地预览）。");
                 return;
             }
 

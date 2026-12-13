@@ -227,21 +227,6 @@ namespace OpenAvatarShield.Editor
         }
 
         /// <summary>
-        /// Bit-exact C# mirror of OasOscComputeUv0Delta in OpenAvatarShieldOsc.hlsl.
-        /// Reversible per-vertex UV0 delta in [-0.5, +0.5].
-        /// </summary>
-        public static Vector2 ComputeUv0Delta(uint nonce0, uint nonce1, uint k0, uint k1, uint k2, uint k3)
-        {
-            uint n0 = (nonce0 & 0xFFFFFFu) ^ 0x55AA33u;
-            uint n1 = (nonce1 & 0xFFFFFFu) ^ 0xAA55CCu;
-            var (c0, c1) = Xtea16Raw(n0, n1, k0, k1, k2, k3);
-            uint u0 = c0 & 0x1FFFFFu;
-            uint u1 = c1 & 0x1FFFFFu;
-            const float scale = 1.0f / 2097151.0f;
-            return new Vector2(u0 * scale - 0.5f, u1 * scale - 0.5f);
-        }
-
-        /// <summary>
         /// Bit-exact C# mirror of OasOscDecryptMainUv in OpenAvatarShieldOsc.hlsl.
         /// Returns affine (kScale, kOffset) applied to _MainTex scale & offset.
         /// </summary>

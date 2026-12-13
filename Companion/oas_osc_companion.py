@@ -4,14 +4,14 @@ OpenAvatarShield 1.0 OSC Companion Core (MIT License)
 Zero external dependencies — pure Python 3 stdlib!
 
 Features:
-  - Listens for VRChat OSC /avatar/change on UDP 127.0.0.1:9001
-  - Verifies live blueprintId against locally encrypted vault.oas.json
-    (PBKDF2-HMAC-SHA256 + HMAC-SHA256-CTR + Encrypt-then-MAC)
-  - Transmits 56-bit unlock key as 8 quantized floats (/avatar/parameters/<prefix>0..7)
-    plus smooth progress ramp (/avatar/parameters/<prefix>Prog 0.0 -> 1.0) to UDP 127.0.0.1:9000
-  - FriendRegistry (local whitelist + VRChat REST API isFriend JSON import / optional API sync)
-  - VrcLogRoomWatcher (tails Windows %LOCALAPPDATA%Low/VRChat/VRChat/output_log_*.txt for
-    OnPlayerJoined / OnPlayerLeft to enforce optional friend-only auto-lock)
+  - Loads per-avatar standalone .oas.json files from a folder (or a single .oas.json file)
+    encrypted with PBKDF2-HMAC-SHA256 + HMAC-SHA256-CTR + Encrypt-then-MAC
+  - Auto-detects the currently worn VRChat avtr_ via UDP 9001 (/avatar/change),
+    VRChat output_log_*.txt, and local OSC avatar cache on startup
+  - Dynamically switches between 20-bit Async TDM (2 Floats + 4 Bools) and 64-bit Sync Direct (8 Floats)
+    according to each avatar's key file metadata
+  - Continuous background key carousel + immediate re-broadcast on OnPlayerJoined for late-joiners
+  - FriendRegistry + VrcLogRoomWatcher optional friend-only auto-lock
 """
 
 from __future__ import annotations
@@ -242,34 +242,75 @@ def decrypt_vault_entry(
     return obj
 
 
+def sanitize_blueprint_filename(blueprint_id: str) -> str:
+    raw = (blueprint_id or "").strip() or "avatar"
+    cleaned = re.sub(r'[<>:"/\\|?*\s]+', "_", raw).strip("_.")
+    return cleaned or "avatar"
+
+
+def _collect_vault_files(clean_path: Path) -> list[Path]:
+    if clean_path.is_dir():
+        files = [
+            p for p in clean_path.glob("*.oas.json")
+            if p.is_file() and p.name.lower() != "friends.oas.json"
+        ]
+        files.sort(key=lambda p: p.stat().st_mtime)
+        return files
+    if clean_path.is_file():
+        return [clean_path]
+    # Fallback: if legacy ".../vault.oas.json" doesn't exist, scan its parent directory for per-avatar *.oas.json files
+    if clean_path.name.lower() == "vault.oas.json" and clean_path.parent.is_dir():
+        files = [
+            p for p in clean_path.parent.glob("*.oas.json")
+            if p.is_file() and p.name.lower() != "friends.oas.json"
+        ]
+        files.sort(key=lambda p: p.stat().st_mtime)
+        return files
+    return []
+
+
 def load_decrypted_vault_detailed(
     vault_path: str | Path,
     passphrase: str,
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
     clean_path = Path(str(vault_path).strip().strip('"').strip("'"))
-    raw = json.loads(clean_path.read_text(encoding="utf-8-sig"))
-    iterations = int(raw.get("iterations", PBKDF2_ITERATIONS))
-    entries = raw.get("entries") or {}
-    if not entries:
-        raise ValueError("密钥库中还没有任何蓝图条目（entries 为空）。请先在 Unity 执行一次正式上传/构建或点「新建测试条目」。")
+    files = _collect_vault_files(clean_path)
+    if not files:
+        raise FileNotFoundError(
+            f"未找到密钥文件：{clean_path}\n"
+            "请指向存放 <蓝图ID>.oas.json 的目录，或选择单个模型密钥 .oas.json 文件。"
+        )
 
     decrypted: dict[str, dict[str, Any]] = {}
     failed_bps: list[str] = []
-    for bp, entry in entries.items():
-        try:
-            decrypted[bp] = decrypt_vault_entry(passphrase, bp, entry, iterations=iterations)
-        except ValueError:
-            failed_bps.append(bp)
+    total_entries = 0
+
+    for fpath in files:
+        raw = json.loads(fpath.read_text(encoding="utf-8-sig"))
+        iterations = int(raw.get("iterations", PBKDF2_ITERATIONS))
+        entries = raw.get("entries") or {}
+        for bp, entry in entries.items():
+            total_entries += 1
+            try:
+                obj = decrypt_vault_entry(passphrase, bp, entry, iterations=iterations)
+                obj["source_file"] = fpath.name
+                decrypted[bp] = obj
+            except ValueError:
+                if bp not in failed_bps:
+                    failed_bps.append(bp)
+
+    if total_entries == 0:
+        raise ValueError("密钥目录/文件中还没有任何蓝图条目（entries 为空）。请先在 Unity 执行一次正式上传/构建或点「新建测试条目」。")
 
     if not decrypted:
         preview = ", ".join(failed_bps[:5])
         if len(failed_bps) > 5:
             preview += f" 等共 {len(failed_bps)} 条"
         raise ValueError(
-            "Vault MAC verification failed (口令不匹配或密钥库被篡改)。\n"
-            f"文件中共有 {len(entries)} 条记录: {preview}\n"
+            "Vault MAC verification failed (口令不匹配或密钥文件被篡改)。\n"
+            f"共扫描 {len(files)} 个文件、{total_entries} 条记录: {preview}\n"
             "请勾选「显示口令」核对与 Unity Inspector「本地密钥库口令」是否完全一致；"
-            "注意 Play Mode 不会写入密钥库，须在 Edit Mode 正式构建/上传。"
+            "注意 Play Mode 不会写入密钥文件，须在 Edit Mode 正式构建/上传。"
         )
     return decrypted, failed_bps
 
@@ -290,12 +331,32 @@ def save_vault_entry(
     avtr_salted: bool = False,
 ) -> Path:
     path = Path(str(vault_path).strip().strip('"').strip("'"))
+    bp = blueprint_id.strip()
+
+    # If target is a directory (or has no .json suffix), write a per-avatar standalone <blueprintId>.oas.json file.
+    if path.is_dir() or not path.name.lower().endswith(".json"):
+        target = path / f"{sanitize_blueprint_filename(bp)}.oas.json"
+        doc = {
+            "version": 1,
+            "cipher": CIPHER_SUITE_ID,
+            "iterations": iterations,
+            "entries": {
+                bp: encrypt_vault_entry(
+                    passphrase, bp, limbs, param_prefix,
+                    iterations=iterations, sync_mode=sync_mode, avtr_salted=avtr_salted,
+                )
+            },
+        }
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        return target
+
     if path.is_file():
         doc = json.loads(path.read_text(encoding="utf-8-sig"))
     else:
         doc = {"version": 1, "cipher": CIPHER_SUITE_ID, "iterations": iterations, "entries": {}}
-    doc.setdefault("entries", {})[blueprint_id.strip()] = encrypt_vault_entry(
-        passphrase, blueprint_id, limbs, param_prefix,
+    doc.setdefault("entries", {})[bp] = encrypt_vault_entry(
+        passphrase, bp, limbs, param_prefix,
         iterations=iterations, sync_mode=sync_mode, avtr_salted=avtr_salted,
     )
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -452,10 +513,40 @@ def detect_default_vrc_log_dir() -> Path | None:
     return None
 
 
+def detect_recent_local_avatar_from_osc_dir(
+    log_dir: Path | None,
+    known_blueprints: set[str] | dict[str, Any],
+) -> str | None:
+    """Inspect VRChat's local OSC avatar cache (OSC/usr_*/Avatars/avtr_*.json) for the most recently used authorized avatar."""
+    if not log_dir or not known_blueprints:
+        return None
+    osc_root = log_dir / "OSC"
+    if not osc_root.is_dir():
+        return None
+    best_bp: str | None = None
+    best_mtime = -1.0
+    try:
+        for usr_dir in osc_root.iterdir():
+            av_dir = usr_dir / "Avatars"
+            if not av_dir.is_dir():
+                continue
+            for jf in av_dir.glob("avtr_*.json"):
+                bp = jf.stem
+                if bp in known_blueprints:
+                    mt = jf.stat().st_mtime
+                    if mt > best_mtime:
+                        best_mtime = mt
+                        best_bp = bp
+    except OSError:
+        return None
+    return best_bp
+
+
 _RE_JOIN = re.compile(r"\[Behaviour\]\s+OnPlayerJoined\s+(.+?)(?:\s+\((usr_[0-9a-zA-Z_-]+)\))?\s*$")
 _RE_LEFT = re.compile(r"\[Behaviour\]\s+OnPlayerLeft\s+(.+?)(?:\s+\((usr_[0-9a-zA-Z_-]+)\))?\s*$")
 _RE_ROOM = re.compile(r"\[Behaviour\]\s+Entering Room:\s*(.+?)\s*$")
 _RE_AUTH_USER = re.compile(r"User Authenticated:\s*(.+?)\s+\((usr_[0-9a-zA-Z_-]+)\)")
+_RE_LOCAL_AVATAR_OSC = re.compile(r"(?:OSC|avatar/change|Local\s+Player)[^\r\n]*?(avtr_[0-9a-fA-F-]{8,})", re.IGNORECASE)
 
 
 class VrcLogRoomWatcher:
@@ -465,12 +556,17 @@ class VrcLogRoomWatcher:
         *,
         log_dir: str | Path | None = None,
         on_room_changed: Callable[[], None] | None = None,
+        on_avatar_detected: Callable[[str], None] | None = None,
+        on_player_joined: Callable[[str, str], None] | None = None,
     ) -> None:
         self.friends = friends
         self.log_dir = Path(log_dir) if log_dir else detect_default_vrc_log_dir()
         self.on_room_changed = on_room_changed
+        self.on_avatar_detected = on_avatar_detected
+        self.on_player_joined = on_player_joined
 
         self.current_world: str = ""
+        self.detected_local_avatar: str | None = None
         self.players: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -479,11 +575,23 @@ class VrcLogRoomWatcher:
         self._file_offset: int = 0
 
     def ingest_line(self, line: str) -> bool:
-        """Parse a single VRChat output_log line; returns True if room membership changed."""
+        """Parse a single VRChat output_log line; returns True if room membership or avatar changed."""
         m_auth = _RE_AUTH_USER.search(line)
         if m_auth:
             self.friends.set_self_identity(display_name=m_auth.group(1).strip(), user_id=m_auth.group(2).strip())
             return False
+
+        m_av = _RE_LOCAL_AVATAR_OSC.search(line)
+        if m_av:
+            bp = m_av.group(1).strip()
+            changed = False
+            with self._lock:
+                if self.detected_local_avatar != bp:
+                    self.detected_local_avatar = bp
+                    changed = True
+            if changed and self.on_avatar_detected:
+                self.on_avatar_detected(bp)
+            return changed
 
         m_room = _RE_ROOM.search(line)
         if m_room:
@@ -507,6 +615,8 @@ class VrcLogRoomWatcher:
                 }
             if self.on_room_changed:
                 self.on_room_changed()
+            if self.on_player_joined:
+                self.on_player_joined(dname, uid)
             return True
 
         m_left = _RE_LEFT.search(line)
@@ -589,12 +699,12 @@ class OscCompanionDaemon:
         listen_port: int = 9001,
         send_host: str = "127.0.0.1",
         send_port: int = 9000,
-        refresh_interval: float = 0.0,
+        refresh_interval: float = 3.0,
         progress_duration: float = 0.45,
         progress_steps: int = 10,
-        async_release_delay: float = 0.18,
-        async_setup_delay: float = 0.22,
-        async_strobe_delay: float = 0.22,
+        async_release_delay: float = 0.35,
+        async_setup_delay: float = 0.35,
+        async_strobe_delay: float = 0.35,
         async_carousel_interval: float = 1.5,
         friend_only_auto_lock: bool = False,
         room_watcher: VrcLogRoomWatcher | None = None,
@@ -637,6 +747,8 @@ class OscCompanionDaemon:
 
         if self.room_watcher is not None:
             self.room_watcher.on_room_changed = self.evaluate_room_policy
+            self.room_watcher.on_avatar_detected = self._on_log_avatar_detected
+            self.room_watcher.on_player_joined = self._on_player_joined
 
     def _log(self, msg: str, level: str = "info") -> None:
         ts = datetime.now().strftime("%H:%M:%S")
@@ -782,7 +894,7 @@ class OscCompanionDaemon:
                 self.send_limbs(prefix, limbs)
                 self.send_unlock(prefix, True)
                 self._log(
-                    f"[OAS-OSC] Verified '{blueprint_id}' (sync64) -> sent /avatar/parameters/{prefix}0..7 = {limbs} + Unlock=True (1-bit Bool).",
+                    f"[OAS-OSC] Verified '{blueprint_id}' (sync64) -> sent /avatar/parameters/{prefix}0..7 + Unlock=True.",
                     "ok",
                 )
                 return True
@@ -845,6 +957,60 @@ class OscCompanionDaemon:
                 self._log("[OAS-OSC] All players in room are friends -> auto-unlocking.", "ok")
                 self.unlock_blueprint(self.active_blueprint)
 
+    def _on_log_avatar_detected(self, blueprint_id: str) -> None:
+        bp = (blueprint_id or "").strip()
+        if not bp or bp not in self.keys_by_blueprint:
+            return
+        with self._lock:
+            if self.active_blueprint == bp and self.is_unlocked:
+                return
+        self._log(f"[OAS-OSC] 从 VRChat 日志检测到当前模型 '{bp}' -> 自动开始解锁。", "info")
+        threading.Thread(
+            target=self.unlock_blueprint,
+            args=(bp,),
+            kwargs={"bypass_friend_guard": False},
+            daemon=True,
+        ).start()
+
+    def _on_player_joined(self, display_name: str, user_id: str) -> None:
+        with self._lock:
+            if not self.is_unlocked or self.locked_by_friend_guard:
+                return
+            bp = self.active_blueprint
+            prefix = self.active_prefix
+            mode = self.active_sync_mode
+            entry = self.keys_by_blueprint.get(bp) if bp else None
+            if not bp or not prefix or entry is None:
+                return
+            if mode == "sync64":
+                limbs = self._resolve_wire_limbs(entry, bp)
+                self.send_limbs(prefix, limbs)
+                self.send_unlock(prefix, True)
+                self._log(f"[OAS-OSC] 新玩家 '{display_name}' 加入房间 -> 已立即重发密钥状态。", "info")
+
+    def try_auto_detect_current_avatar(self) -> str | None:
+        """Attempt to auto-detect and unlock the currently worn avatar from watcher state or local VRChat OSC cache."""
+        if not self.keys_by_blueprint:
+            return None
+        cand: str | None = None
+        if self.room_watcher is not None:
+            if self.room_watcher.detected_local_avatar in self.keys_by_blueprint:
+                cand = self.room_watcher.detected_local_avatar
+            else:
+                cand = detect_recent_local_avatar_from_osc_dir(self.room_watcher.log_dir, self.keys_by_blueprint)
+        if cand:
+            with self._lock:
+                if self.active_blueprint == cand and self.is_unlocked:
+                    return cand
+            self._log(f"[OAS-OSC] 启动自动识别当前穿戴模型 '{cand}' -> 开始自动解锁。", "info")
+            threading.Thread(
+                target=self.unlock_blueprint,
+                args=(cand,),
+                kwargs={"bypass_friend_guard": False},
+                daemon=True,
+            ).start()
+        return cand
+
     def start(self) -> int:
         self._recv_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._recv_sock.bind((self.listen_host, self.listen_port))
@@ -869,6 +1035,7 @@ class OscCompanionDaemon:
             f"({len(self.keys_by_blueprint)} authorized blueprint(s)).",
             "ok",
         )
+        self.try_auto_detect_current_avatar()
         return bound_port
 
     def stop(self) -> None:
@@ -951,7 +1118,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         prog="oas_osc_companion",
         description="OpenAvatarShield 1.0 OSC Companion — runtime blueprintId check, isFriend guard & 56-bit key injector.",
     )
-    p.add_argument("--vault", type=Path, default=Path("OpenAvatarShieldVault/vault.oas.json"), help="Path to vault.oas.json")
+    p.add_argument("--vault", type=Path, default=Path("OpenAvatarShieldVault"), help="Directory of per-avatar *.oas.json files or a single .oas.json file")
     p.add_argument("--passphrase", type=str, default=None, help="Vault passphrase (omit to prompt securely)")
     p.add_argument("--listen-port", type=int, default=9001, help="VRChat OSC output port (default: 9001)")
     p.add_argument("--send-port", type=int, default=9000, help="VRChat OSC input port (default: 9000)")
@@ -987,7 +1154,7 @@ def main(argv: list[str] | None = None) -> int:
 
     keys = load_decrypted_vault(args.vault, passphrase)
     friends = FriendRegistry(args.friends_file)
-    watcher = VrcLogRoomWatcher(friends, log_dir=args.vrc_log_dir) if args.friend_only else None
+    watcher = VrcLogRoomWatcher(friends, log_dir=args.vrc_log_dir)
     daemon = OscCompanionDaemon(
         keys,
         listen_port=args.listen_port,

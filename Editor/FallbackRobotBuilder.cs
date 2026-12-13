@@ -187,7 +187,6 @@ namespace OpenAvatarShield.Editor
                     fallbackHumanoidBones = ExtractHumanoidBoneMap(inst);
                     SanitizeFallbackInstance(inst);
                     state.ActiveFallbackObject = inst;
-                    Debug.Log($"[OpenAvatarShield] 已自动实例化替代模型预制体 '{configured.name}'（已排除网格打乱）。");
                 }
             }
             else if (state.Options.lockedMode == LockedPresentationMode.FallbackAndProgressBar
@@ -207,12 +206,10 @@ namespace OpenAvatarShield.Editor
                     fallbackHumanoidBones = ExtractHumanoidBoneMap(inst);
                     SanitizeFallbackInstance(inst);
                     state.ActiveFallbackObject = inst;
-                    Debug.Log($"[OpenAvatarShield] 已自动加载 VRC 默认机器人作为未解锁替代模型 ('{robotPath}')，且已排除网格打乱。");
                 }
                 else
                 {
                     state.ActiveFallbackObject = BuildProceduralVrcRobot(context, avatarRoot.transform);
-                    Debug.Log("[OpenAvatarShield] 未在工程中找到 VRCSDK 示例机器人，已自动生成内置简化版 VRC 机器人作为替代模型（已排除网格打乱）。");
                 }
             }
 
@@ -257,7 +254,6 @@ namespace OpenAvatarShield.Editor
             {
                 state.FallbackArmatureMerged = true;
                 state.FallbackMergeMode = "Existing MA Merge Armature";
-                Debug.Log($"[OpenAvatarShield] 替代模型 '{fallbackRoot.name}' 已自带 ModularAvatarMergeArmature，保留原有骨骼合并配置。");
                 return;
             }
 
@@ -291,15 +287,12 @@ namespace OpenAvatarShield.Editor
                 return;
             }
 
-            int alignedCount = AlignFallbackHierarchyToHost(avatarRoot.transform, fallbackRoot.transform, hostBones, fbBones);
+            AlignFallbackHierarchyToHost(avatarRoot.transform, fallbackRoot.transform, hostBones, fbBones);
 
-            if (TryAttachModularAvatarMergeArmature(avatarRoot, fallbackRoot, hostHips, fbHips, out string targetPath))
+            if (TryAttachModularAvatarMergeArmature(avatarRoot, fallbackRoot, hostHips, fbHips, out _))
             {
                 state.FallbackArmatureMerged = true;
                 state.FallbackMergeMode = "Modular Avatar Merge Armature";
-                Debug.Log(
-                    $"[OpenAvatarShield] 已为替代模型 '{fallbackRoot.name}' 自动挂载 Modular Avatar Merge Armature" +
-                    $"（合并目标='{targetPath}'，已对齐 {alignedCount} 根 Humanoid 骨骼）。");
                 return;
             }
 
@@ -308,8 +301,6 @@ namespace OpenAvatarShield.Editor
             {
                 state.FallbackArmatureMerged = true;
                 state.FallbackMergeMode = "内置 Humanoid 骨骼合并";
-                Debug.Log(
-                    $"[OpenAvatarShield] 未检测到 Modular Avatar，已使用内置 Humanoid 骨骼合并为替代模型 '{fallbackRoot.name}' 绑定 {nativeMapped} 根骨骼。");
             }
         }
 

@@ -17,13 +17,12 @@ namespace OpenAvatarShield.Editor
     internal static class LilToonAdapter
     {
         public const string GeneratedRootAssetDir = "Assets/OpenAvatarShield_Generated/lilToon";
-        public const string GeneratorVersionMarker = "OAS_LILTOON_GEN_1_2";
+        public const string GeneratorVersionMarker = "OAS_LILTOON_GEN_1_3";
 
         private static readonly string[] RequiredCompanionProperties =
         {
             MeshScramblePass.OscSaltLoPropertyName,
             TextureScramblePass.TexEncryptedPropertyName,
-            MeshScramblePass.UvEncryptedPropertyName,
             MaterialPatchPass.MatObfuscatedPropertyName,
             TextureScramblePass.OasMainTexPropertyName
         };
@@ -697,7 +696,7 @@ namespace OpenAvatarShield.Editor
         private static string BuildPropertiesBlock()
         {
             return
-                $"        // {GeneratorVersionMarker} - OpenAvatarShield (OSC XTEA 56-bit + 0-CRT Texture/UV0/Material)\n" +
+                $"        // {GeneratorVersionMarker} - OpenAvatarShield (OSC XTEA 56-bit + 0-CRT Texture/Material)\n" +
                 "        _OasKey0 (\"OAS Key Limb 0\", Range(0, 127)) = 0\n" +
                 "        _OasKey1 (\"OAS Key Limb 1\", Range(0, 127)) = 0\n" +
                 "        _OasKey2 (\"OAS Key Limb 2\", Range(0, 127)) = 0\n" +
@@ -710,7 +709,6 @@ namespace OpenAvatarShield.Editor
                 "        _OasSaltHi (\"OAS Public Salt Hi (24-bit)\", Float) = 0\n" +
                 "        _OasAmplitudeScale (\"OAS Amplitude Scale\", Float) = 1.0\n" +
                 "        _OasTexEncrypted (\"OAS Texture Encrypted\", Float) = 0\n" +
-                "        _OasUvEncrypted (\"OAS UV0 Encrypted\", Float) = 0\n" +
                 "        _OasMatObfuscated (\"OAS Material Obfuscation Mask\", Float) = 0\n" +
                 "        [NoScaleOffset] _OasMainTex (\"OAS Encrypted MainTex\", 2D) = \"white\" {}\n";
         }
@@ -718,10 +716,9 @@ namespace OpenAvatarShield.Editor
         private static string BuildCustomHlsl()
         {
             return
-                $"// {GeneratorVersionMarker} - OpenAvatarShield lilToon Custom Macros (OSC XTEA + 0-CRT Tex/UV0/Mat)\n" +
+                $"// {GeneratorVersionMarker} - OpenAvatarShield lilToon Custom Macros (OSC XTEA + 0-CRT Tex/Mat)\n" +
                 "#define LIL_REQUIRE_APP_NORMAL\n" +
                 "#define LIL_REQUIRE_APP_TANGENT\n" +
-                "#define LIL_REQUIRE_APP_TEXCOORD0\n" +
                 "#define LIL_REQUIRE_APP_TEXCOORD3\n" +
                 "#define LIL_REQUIRE_APP_TEXCOORD4\n" +
                 "\n" +
@@ -729,16 +726,17 @@ namespace OpenAvatarShield.Editor
                 "    float _OasKey0; float _OasKey1; float _OasKey2; float _OasKey3; \\\n" +
                 "    float _OasKey4; float _OasKey5; float _OasKey6; float _OasKey7; \\\n" +
                 "    float _OasSaltLo; float _OasSaltHi; float _OasAmplitudeScale; \\\n" +
-                "    float _OasTexEncrypted; float _OasUvEncrypted; float _OasMatObfuscated; \\\n" +
+                "    float _OasTexEncrypted; float _OasMatObfuscated; \\\n" +
                 "    float4 _OasMainTex_TexelSize;\n" +
                 "\n" +
                 "#define LIL_CUSTOM_TEXTURES \\\n" +
                 "    TEXTURE2D(_OasMainTex);\n" +
                 "\n" +
                 "#define LIL_CUSTOM_VERTEX_OS \\\n" +
-                "    { float3 _oasPos = positionOS.xyz; float4 _oasMeta = float4(input.uv3, input.uv4); OasOscDecryptVertexWithParams(_oasPos, input.normalOS, input.tangentOS, _oasMeta, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi, _OasAmplitudeScale); positionOS.xyz = _oasPos; OAS_SYNC_INPUT_POS(_oasPos); if (_OasUvEncrypted > 0.5) { float2 _oasUvDelta = OasOscComputeUv0Delta(_oasMeta, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi); input.uv0 -= _oasUvDelta; uvMain -= _oasUvDelta * _MainTex_ST.xy; } if (fmod(floor(_OasMatObfuscated + 0.5), 2.0) >= 0.5) { uvMain = OasOscDecryptMainUv(uvMain, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi); } }\n" +
+                "    { float3 _oasPos = positionOS.xyz; float4 _oasMeta = float4(input.uv3, input.uv4); OasOscDecryptVertexWithParams(_oasPos, input.normalOS, input.tangentOS, _oasMeta, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi, _OasAmplitudeScale); positionOS.xyz = _oasPos; OAS_SYNC_INPUT_POS(_oasPos); }\n" +
                 "\n" +
                 "#define OVERRIDE_MAIN \\\n" +
+                "    if (fmod(floor(_OasMatObfuscated + 0.5), 2.0) >= 0.5) { fd.uvMain = OasOscDecryptMainUv(fd.uvMain, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi); } \\\n" +
                 "    if (_OasTexEncrypted > 0.5) { float2 _oasDx = ddx(fd.uvMain); float2 _oasDy = ddy(fd.uvMain); uint _oasPerm = 0u; float2 _oasDstUv = OasOscComputeFeistelUv(fd.uvMain, _OasMainTex_TexelSize, _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7, _OasSaltLo, _OasSaltHi, _oasPerm); float4 _oasEnc = LIL_SAMPLE_2D_GRAD(_OasMainTex, sampler_MainTex, _oasDstUv, _oasDx, _oasDy); fd.col = float4(OasUnpermuteRgb3(_oasEnc.rgb, _oasPerm), _oasEnc.a); } \\\n" +
                 "    else { LIL_GET_MAIN_TEX } \\\n" +
                 "    LIL_APPLY_MAIN_TONECORRECTION \\\n" +

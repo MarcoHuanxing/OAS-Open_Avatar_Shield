@@ -11,16 +11,14 @@
 3. 在 Inspector 中点一下 **「生成 / 刷新 lilToon 附带着色器」**（或顶部菜单 `Tools > OpenAvatarShield > Generate lilToon Companion Shaders`），插件会在 `Assets/OpenAvatarShield_Generated/lilToon/` 下按官方 `.lilcontainer` 规范生成完全匹配当前版本 `lilToon` 的附带变体，保留原版 `lilToonInspector` 与全部材质属性。
 4. 构建/上传时，NDMF 在内存中无损克隆材质并切换到附带变体（零 `AssetDatabase` 写入，兼容 Material Variant），原工程零改动。
 
-### lilToon 附带着色器 v1.2（`OAS_LILTOON_GEN_1_2`）钩子说明
+### lilToon 附带着色器钩子说明（`OAS_LILTOON_GEN_1_3`）
 
-- **顶点输入需求**：声明 `LIL_REQUIRE_APP_NORMAL`、`LIL_REQUIRE_APP_TANGENT`、`LIL_REQUIRE_APP_TEXCOORD0`、`LIL_REQUIRE_APP_TEXCOORD3`、`LIL_REQUIRE_APP_TEXCOORD4`。
+- **顶点输入需求**：声明 `LIL_REQUIRE_APP_NORMAL`、`LIL_REQUIRE_APP_TANGENT`、`LIL_REQUIRE_APP_TEXCOORD3`、`LIL_REQUIRE_APP_TEXCOORD4`。
 - **UV3/UV4 拆分重组**：`lilToon` 的 `appdata` 中 `uv3` 与 `uv4` 均为 `float2`。`MeshScramblePass` 同时写入 `UV3 = float4(nonce0, amp, nonce1, active)` 与 `UV4 = float2(nonce1, active)`，在 `LIL_CUSTOM_VERTEX_OS` 中通过 `float4(input.uv3, input.uv4)` 无损重组。
 - **DX11 FXC `inout` 别名防护**：在 `LIL_CUSTOM_VERTEX_OS` 中同步更新 `positionOS.xyz` 与 `input.positionOS.xyz`（`LIL_PASS_MOTIONVECTORS` 下安全跳过）。
-- **顶点阶段 UV0 与 `_MainTex_ST` 统一还原（修复描边遮罩错位）**：在 `LIL_CUSTOM_VERTEX_OS` 中先还原 `input.uv0` 与 `uvMain` 的 UV0 加密偏移，再当 `_OasMatObfuscated` 位 0 为 1 时直接于顶点阶段调用 `OasOscDecryptMainUv(uvMain, ...)` 还原 `uvMain`。这样 Forward、Outline（`_OutlineWidthMask` / `_OutlineTex`）、ShadowCaster、DepthOnly 等全部 Pass 都能拿到精确的原始 `uvMain`，彻底消除嘴部/眼高光/睫毛处描边遮罩错位问题。
 - **0-CRT 贴图与材质还原（`OVERRIDE_MAIN`）**：
   - 在 `LIL_CUSTOM_TEXTURES` 中声明 `TEXTURE2D(_OasMainTex)`（复用 `sampler_MainTex`，零额外采样器槽位）。
-  - 在 `OVERRIDE_MAIN` 中：若 `_OasTexEncrypted > 0.5` 则用 `LIL_SAMPLE_2D_GRAD(_OasMainTex, sampler_MainTex, ...)` 执行 16×16 Feistel + RGB 逆置乱采样，否则调用 `LIL_GET_MAIN_TEX`（确保 `_MainTex` 与 `sampler_MainTex` 永远不会被编译器剔除）；随后调用 `LIL_APPLY_MAIN_TONECORRECTION` 并乘以还原后的 `_Color`。
-  - 对于 Cutout/Transparent 材质，`TextureScramblePass` 会自动向 `_MainTex` 写入保留 Alpha 通道的随机噪点占位图，确保 Outline 与 ShadowCaster Pass 的 Alpha 裁剪不会出现黑块。
+  - 在 `OVERRIDE_MAIN` 中：若 `_OasMatObfuscated` 启用了 `_MainTex_ST` 混淆，先调用 `OasOscDecryptMainUv` 还原 `fd.uvMain`；若 `_OasTexEncrypted > 0.5` 则用 `LIL_SAMPLE_2D_GRAD(_OasMainTex, sampler_MainTex, ...)` 执行 16×16 Feistel + RGB 逆置乱采样，否则调用 `LIL_GET_MAIN_TEX`（确保 `_MainTex` 与 `sampler_MainTex` 永远不会被编译器剔除）；随后调用 `LIL_APPLY_MAIN_TONECORRECTION` 并乘以还原后的 `_Color`。
 
 ---
 

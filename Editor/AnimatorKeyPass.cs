@@ -179,7 +179,9 @@ namespace OpenAvatarShield.Editor
                     name = $"OAS_OscLimbTree{i}",
                     blendType = BlendTreeType.Simple1D,
                     blendParameter = paramNames[i],
-                    useAutomaticThresholds = false
+                    useAutomaticThresholds = false,
+                    minThreshold = 0.0f,
+                    maxThreshold = 1.0f
                 };
                 context.AssetSaver.SaveAsset(limbTree);
                 limbTree.children = new[]
@@ -187,6 +189,7 @@ namespace OpenAvatarShield.Editor
                     new ChildMotion { motion = zeroClip, threshold = 0.0f, timeScale = 1.0f },
                     new ChildMotion { motion = maxClip, threshold = 1.0f, timeScale = 1.0f }
                 };
+                EditorUtility.SetDirty(limbTree);
 
                 childMotions[i] = new ChildMotion
                 {
@@ -218,6 +221,8 @@ namespace OpenAvatarShield.Editor
                 InjectFallbackPresentationLayer(context, avatarRoot, fxController, state, unlockParamName, playModePreview);
             }
 
+            EditorUtility.SetDirty(exprParams);
+            EditorUtility.SetDirty(fxController);
             AssignFxController(descriptor, fxController, fxIndex);
         }
 
@@ -486,6 +491,8 @@ namespace OpenAvatarShield.Editor
                 InjectAsyncFallbackPresentationLayer(context, avatarRoot, fxController, state, asyncProgParam, pEn, playModePreview);
             }
 
+            EditorUtility.SetDirty(exprParams);
+            EditorUtility.SetDirty(fxController);
             AssignFxController(descriptor, fxController, fxIndex);
         }
 
@@ -514,7 +521,9 @@ namespace OpenAvatarShield.Editor
                 name = name,
                 blendType = BlendTreeType.Simple1D,
                 blendParameter = blendParam,
-                useAutomaticThresholds = false
+                useAutomaticThresholds = false,
+                minThreshold = 0.0f,
+                maxThreshold = 1.0f
             };
             context.AssetSaver.SaveAsset(bt);
             bt.children = new[]
@@ -522,6 +531,7 @@ namespace OpenAvatarShield.Editor
                 new ChildMotion { motion = clip0, threshold = 0.0f, timeScale = 1.0f },
                 new ChildMotion { motion = clip1, threshold = 1.0f, timeScale = 1.0f }
             };
+            EditorUtility.SetDirty(bt);
             return bt;
         }
 

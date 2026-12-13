@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using nadena.dev.ndmf;
 using OpenAvatarShield.Runtime;
 using UnityEditor;
@@ -66,7 +67,6 @@ namespace OpenAvatarShield.Editor
                         encryptMainTextures = src.encryptMainTextures,
                         isolateMainTexSlot = src.isolateMainTexSlot,
                         compressEncryptedTextures = src.compressEncryptedTextures,
-                        encryptMeshUv0 = src.encryptMeshUv0,
                         obfuscateMaterialParams = src.obfuscateMaterialParams,
                         autoAdaptLilToon = src.autoAdaptLilToon,
                         autoSwapUnsupportedShaders = src.autoSwapUnsupportedShaders,
@@ -175,39 +175,7 @@ namespace OpenAvatarShield.Editor
                 .Then.Run(MaterialPatchPass.Instance)
                 .Then.Run(TextureScramblePass.Instance)
                 .Then.Run(AnimatorKeyPass.Instance)
-                .Then.Run(MemeNameObfuscatePass.Instance)
-                .Then.Run("Log OpenAvatarShield Build Summary", ctx =>
-                {
-                    var state = ctx.GetState<ShieldBuildContext>();
-                    if (!state.Enabled)
-                    {
-                        return;
-                    }
-
-                    int syncBits = 0;
-                    if (state.Options.injectFxLayer && state.ProtectedRenderers.Count > 0)
-                    {
-                        if (state.Options.syncProtocolMode == OscSyncProtocolMode.Async20Tdm)
-                        {
-                            syncBits = 20;
-                        }
-                        else
-                        {
-                            syncBits = state.Options.lockedMode == LockedPresentationMode.FallbackAndProgressBar ? 65 : 64;
-                        }
-                    }
-
-                    string memeSummary = state.Options.enableMemeNameObfuscation
-                        ? $" | Meme(BS={state.MemeRenamedBlendShapes}, Obj={state.MemeRenamedObjects}, Anim={state.MemeRenamedAnimatorItems}, Param={state.MemeRenamedParameters}, Asset={state.MemeRenamedAssets})"
-                        : string.Empty;
-
-                    Debug.Log(
-                        $"[OpenAvatarShield] Protected {state.ScrambledMeshCount} mesh(es) ({state.ScrambledVertexCount} vertices, UV0={state.UvEncryptedMeshCount}), " +
-                        $"obfuscated {state.ObfuscatedMaterialCount} mat(s), encrypted {state.EncryptedTextureCount} texture(s), " +
-                        $"skipped {state.SkippedRendererCount} incompatible renderer(s) | " +
-                        $"Blueprint='{state.EffectiveBlueprintId}', 56-bit Key stored ONLY in '{state.VaultSavedPath}', " +
-                        $"Sync Cost={syncBits}/256 bits, CRTs=0, LUTs=0{memeSummary}.");
-                });
+                .Then.Run(MemeNameObfuscatePass.Instance);
         }
 
         protected override void OnUnhandledException(Exception e)
@@ -253,7 +221,6 @@ namespace OpenAvatarShield.Editor
             if (state.IsPlayMode)
             {
                 state.VaultSavedPath = "(Play Mode 内存临时密钥，未写入磁盘)";
-                Debug.Log("[OpenAvatarShield] Play Mode 本地预览：已使用临时内存密钥（不会覆盖本地密钥库文件）。");
                 return;
             }
 
@@ -265,7 +232,7 @@ namespace OpenAvatarShield.Editor
             }
 
             string syncMode = state.Options.syncProtocolMode == OscSyncProtocolMode.Async20Tdm ? "async20" : "sync64";
-            string vaultPath = VaultCrypto.ResolveSafeVaultPath(state.Options.vaultFilePath);
+            string vaultPath = VaultCrypto.ResolveAvatarVaultPath(state.Options.vaultFilePath, state.EffectiveBlueprintId);
             VaultCrypto.SaveOrUpdateVaultEntry(
                 vaultPath,
                 passphrase,
@@ -275,7 +242,57 @@ namespace OpenAvatarShield.Editor
                 syncMode: syncMode,
                 avtrSalted: useAvtrSalt);
 
+            ClearStaleVrcOscAvatarCache(state.EffectiveBlueprintId);
             state.VaultSavedPath = vaultPath;
+        }
+
+        /// <summary>
+        /// Deletes stale VRChat local OSC avatar parameter caches (%LOCALAPPDATA%Low\VRChat\VRChat\OSC\usr_*\Avatars\{avtr}.json)
+        /// on real uploads so VRChat regenerates fresh OAS_K_* mappings (prevents silent OSC drops after empty-shell pre-upload
+        /// or switching between 64-bit and 20-bit protocols).
+        /// </summary>
+        private static void ClearStaleVrcOscAvatarCache(string blueprintId)
+        {
+            if (!XteaCipher.IsOfficialBlueprintId(blueprintId))
+            {
+                return;
+            }
+
+            try
+            {
+                var oscRoots = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (!string.IsNullOrEmpty(localAppData))
+                {
+                    oscRoots.Add(Path.Combine(localAppData + "Low", "VRChat", "VRChat", "OSC"));
+                }
+                string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrEmpty(userProfile))
+                {
+                    oscRoots.Add(Path.Combine(userProfile, "AppData", "LocalLow", "VRChat", "VRChat", "OSC"));
+                }
+
+                string targetName = blueprintId.Trim() + ".json";
+                foreach (string oscRoot in oscRoots)
+                {
+                    if (!Directory.Exists(oscRoot))
+                    {
+                        continue;
+                    }
+                    foreach (string userDir in Directory.GetDirectories(oscRoot))
+                    {
+                        string avatarJson = Path.Combine(userDir, "Avatars", targetName);
+                        if (File.Exists(avatarJson))
+                        {
+                            File.Delete(avatarJson);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Best-effort cache cleanup; never fail a build.
+            }
         }
 
         internal static string ResolveBlueprintId(GameObject avatarRoot, ShieldOptions options)

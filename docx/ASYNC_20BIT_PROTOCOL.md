@@ -1,6 +1,6 @@
-# 20-bit 异步时分复用同步协议 (`feat/async-20bit-sync`)
+# 20-bit 异步时分复用同步协议
 
-本分支在保持 **0 CRT、0 LUT 贴图、56-bit XTEA + `avtr_` HMAC 加盐** 完整安全强度的前提下，将 VRChat 同步参数占用从 **64 bits** 压缩至 **20 / 256 bits**（净省 **44 bits**，即便同时开启替代模型 + 进度条仍仅占 **20 bits**）。
+OpenAvatarShield 内置 20-bit 异步时分复用同步协议（默认启用），在保持 **0 CRT、0 LUT 贴图、56-bit XTEA + `avtr_` HMAC 加盐** 完整安全强度的前提下，将 VRChat 同步参数占用从 **64 bits** 压缩至 **20 / 256 bits**（净省 **44 bits**，即便同时开启替代模型 + 进度条仍仅占 **20 bits**）。OSC 助手会根据每个模型 `.oas.json` 密钥文件中的 `sync_mode` 自动在 20-bit 与 64-bit 之间动态切换。
 
 ---
 
@@ -40,18 +40,10 @@ FX 控制器由 2 个轻量层（开启 Fallback 时附加第 3 层）组成，�
 ## 3. 严格三拍握手与迟到玩家后台轮播
 
 为避免 VRChat 网络同步抖动导致 `D0/D1` 在旧 `WE=true` 期间串写到上一组，OSC 助手对每一帧执行严格三拍时序：
-1. **Release**：发送 `WE = false`，等待 `async_release_delay`（默认 `0.18s`），确保全房客户端先回到 `IdleHold`。
-2. **Setup**：发送 `En = true, WE = false, G0, G1, D0, D1`，等待 `async_setup_delay`（默认 `0.22s`），确保地址与数据稳定送达。
-3. **Strobe**：发送 `WE = true`，等待 `async_strobe_delay`（默认 `0.22s`），原子锁存目标组。
+1. **Release**：发送 `WE = false`，等待 `async_release_delay`（默认 `0.35s`），确保全房客户端先回到 `IdleHold`。
+2. **Setup**：发送 `En = true, WE = false, G0, G1, D0, D1`，等待 `async_setup_delay`（默认 `0.35s`），确保地址与数据在 VRChat 5 Hz 同步节拍内稳定送达。
+3. **Strobe**：发送 `WE = true`，等待 `async_strobe_delay`（默认 `0.35s`），原子锁存目标组。
 
-4 帧全部写入后（约 2.3 秒），后台轮播线程每隔 `1.5s` 轮流重发一组（同样遵循三拍握手）：
+4 帧全部写入后，后台轮播线程每隔 `1.5s` 轮流重发一组（同样遵循三拍握手）：
 - 已解锁玩家因写入相同数值，视觉上 **0 闪烁**；
-- 迟到进入房间的玩家约 4–6 秒内集齐 4 帧后自动无缝解锁。
-
----
-
-## 4. 自动化验证
-
-```bash
-python3 Tests~/verify_async_20bit.py
-```
+- 迟到进入房间的玩家约 6–8 秒内集齐 4 帧后自动无缝解锁。

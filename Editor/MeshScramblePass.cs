@@ -7,7 +7,7 @@ namespace OpenAvatarShield.Editor
 {
     /// <summary>
     /// Clones meshes on compatible renderers and applies LBS-safe, rest-pose bone-scale-compensated
-    /// TBN local-space vertex scrambling (plus optional reversible UV0 encryption) for 56-bit OSC XTEA (0 LUT, 0 CRT).
+    /// TBN local-space vertex scrambling for 56-bit OSC XTEA (0 LUT, 0 CRT).
     /// </summary>
     internal sealed class MeshScramblePass : Pass<MeshScramblePass>
     {
@@ -15,7 +15,6 @@ namespace OpenAvatarShield.Editor
         public const string AmpScalePropertyName = "_OasAmplitudeScale";
         public const string OscSaltLoPropertyName = "_OasSaltLo";
         public const string OscSaltHiPropertyName = "_OasSaltHi";
-        public const string UvEncryptedPropertyName = "_OasUvEncrypted";
 
         public override string DisplayName => "OpenAvatarShield: TBN Mesh Vertex Scramble";
 
@@ -270,17 +269,8 @@ namespace OpenAvatarShield.Editor
 
         private static Matrix4x4[] BuildRestPoseBoneLinearMatrices(
             SkinnedMeshRenderer smr,
-            Mesh mesh,
-            out int scaledBoneCount,
-            out float maxScaleDev,
-            out string worstBone,
-            out Vector3 worstScale)
+            Mesh mesh)
         {
-            scaledBoneCount = 0;
-            maxScaleDev = 0f;
-            worstBone = null;
-            worstScale = Vector3.one;
-
             if (smr == null || mesh == null)
             {
                 return null;
@@ -311,21 +301,6 @@ namespace OpenAvatarShield.Editor
                 m.m03 = 0f; m.m13 = 0f; m.m23 = 0f;
                 m.m30 = 0f; m.m31 = 0f; m.m32 = 0f; m.m33 = 1f;
                 boneLin[b] = m;
-
-                float sx = m.GetColumn(0).magnitude;
-                float sy = m.GetColumn(1).magnitude;
-                float sz = m.GetColumn(2).magnitude;
-                float dev = Mathf.Max(Mathf.Abs(sx - 1f), Mathf.Max(Mathf.Abs(sy - 1f), Mathf.Abs(sz - 1f)));
-                if (dev > 0.02f)
-                {
-                    scaledBoneCount++;
-                }
-                if (dev > maxScaleDev)
-                {
-                    maxScaleDev = dev;
-                    worstBone = bone.name;
-                    worstScale = new Vector3(sx, sy, sz);
-                }
             }
 
             return boneLin;
@@ -377,30 +352,6 @@ namespace OpenAvatarShield.Editor
             dst.m00 += src.m00 * w; dst.m01 += src.m01 * w; dst.m02 += src.m02 * w;
             dst.m10 += src.m10 * w; dst.m11 += src.m11 * w; dst.m12 += src.m12 * w;
             dst.m20 += src.m20 * w; dst.m21 += src.m21 * w; dst.m22 += src.m22 * w;
-        }
-
-        private static bool SupportsUv0Encryption(
-            Renderer renderer,
-            bool autoSwapUnsupported,
-            bool autoAdaptLilToon)
-        {
-            if (renderer == null) return false;
-            var mats = renderer.sharedMaterials;
-            if (mats == null || mats.Length == 0) return false;
-
-            for (int i = 0; i < mats.Length; i++)
-            {
-                Material m = mats[i];
-                if (m == null) continue;
-                bool ok = autoSwapUnsupported
-                    || m.HasProperty(UvEncryptedPropertyName)
-                    || (autoAdaptLilToon && LilToonAdapter.IsStockLilToonShader(m.shader));
-                if (!ok)
-                {
-                    return false;
-                }
-            }
-            return true;
         }
 
         private static Mesh ScrambleMesh(
@@ -455,18 +406,8 @@ namespace OpenAvatarShield.Editor
             bool hasWeights = boneWeights != null && boneWeights.Length == vertCount;
             bool[] hasBsNormalOrTangentDelta = DetectBlendShapeNormalDeltas(mesh, vertCount);
 
-            int scaledBoneCount = 0;
-            float maxScaleDev = 0f;
-            string worstBone = null;
-            Vector3 worstScale = Vector3.one;
             Matrix4x4[] boneLin = isSkinned && hasWeights
-                ? BuildRestPoseBoneLinearMatrices(
-                    renderer as SkinnedMeshRenderer,
-                    mesh,
-                    out scaledBoneCount,
-                    out maxScaleDev,
-                    out worstBone,
-                    out worstScale)
+                ? BuildRestPoseBoneLinearMatrices(renderer as SkinnedMeshRenderer, mesh)
                 : null;
 
             uint meshSalt = XteaCipher.Fnv1a32(meshKey);
@@ -479,38 +420,10 @@ namespace OpenAvatarShield.Editor
 
             var uvMeta = new List<Vector4>(vertCount);
             var uvSplitSecond = new List<Vector2>(vertCount);
-            bool encryptUv0 = options.encryptMeshUv0 && SupportsUv0Encryption(renderer, options.autoSwapUnsupportedShaders, options.autoAdaptLilToon);
-            Vector2[] uv0Arr = encryptUv0 ? mesh.uv : null;
-            if (encryptUv0 && (uv0Arr == null || uv0Arr.Length != vertCount))
-            {
-                encryptUv0 = false;
-            }
-            bool anyUvEncrypted = false;
             displacedCount = 0;
-            int skippedDegenerateCount = 0;
             float maxMeshDisplacement = 0f;
 
             Vector3 rawN;
-            List<Vector4> existingUv3 = new List<Vector4>();
-            mesh.GetUVs(uvChannel, existingUv3);
-            if (existingUv3.Count == vertCount)
-            {
-                bool hasNonZeroUv3 = false;
-                for (int u = 0; u < vertCount; u++)
-                {
-                    if (existingUv3[u].sqrMagnitude > 1e-8f)
-                    {
-                        hasNonZeroUv3 = true;
-                        break;
-                    }
-                }
-                if (hasNonZeroUv3)
-                {
-                    Debug.LogWarning(
-                        $"[OpenAvatarShield] 网格 '{srcMesh.name}' 在 UV{uvChannel} 通道已有非零数据，写入解密元数据将覆盖该通道（若材质依赖 UV{uvChannel} 描边向量或遮罩，请留意）。");
-                }
-            }
-
             for (int i = 0; i < vertCount; i++)
             {
                 if (allowedVerts != null && !allowedVerts[i])
@@ -521,38 +434,25 @@ namespace OpenAvatarShield.Editor
                 }
 
                 var (nonce0, nonce1) = XteaCipher.ComputeVertexNonces(i, meshSalt);
-                if (encryptUv0)
-                {
-                    Vector2 uvDelta = XteaCipher.ComputeUv0Delta(nonce0, nonce1, state.XteaK0, state.XteaK1, state.XteaK2, state.XteaK3);
-                    uv0Arr[i] += uvDelta;
-                    anyUvEncrypted = true;
-                }
 
                 rawN = normals[i];
                 float nLenSq = rawN.sqrMagnitude;
-                if (nLenSq < 1e-4f || hasBsNormalOrTangentDelta[i] || !hasTangents)
+                if (nLenSq < 1e-10f || hasBsNormalOrTangentDelta[i] || !hasTangents)
                 {
-                    uvMeta.Add(new Vector4(nonce0, 0f, nonce1, 1f));
-                    uvSplitSecond.Add(new Vector2(nonce1, 1f));
+                    uvMeta.Add(Vector4.zero);
+                    uvSplitSecond.Add(Vector2.zero);
                     continue;
                 }
 
                 Vector4 rawT = tangents[i];
-                if (Mathf.Abs(rawT.w) < 0.5f)
-                {
-                    skippedDegenerateCount++;
-                    uvMeta.Add(new Vector4(nonce0, 0f, nonce1, 1f));
-                    uvSplitSecond.Add(new Vector2(nonce1, 1f));
-                    continue;
-                }
                 Vector3 tRawXyz = new Vector3(rawT.x, rawT.y, rawT.z);
                 float handedness = rawT.w < 0f ? -1f : 1f;
 
                 float amp = ComputeVertexAmplitude(isSkinned, hasWeights, boneWeights, i, options);
                 if (amp <= 1e-6f)
                 {
-                    uvMeta.Add(new Vector4(nonce0, 0f, nonce1, 1f));
-                    uvSplitSecond.Add(new Vector2(nonce1, 1f));
+                    uvMeta.Add(Vector4.zero);
+                    uvSplitSecond.Add(Vector2.zero);
                     continue;
                 }
 
@@ -568,9 +468,8 @@ namespace OpenAvatarShield.Editor
                     if (det <= 1e-6f)
                     {
                         // Zero-scale collapsed or negative-scale mirrored bone: leave untouched to avoid NaN/handedness flip.
-                        skippedDegenerateCount++;
-                        uvMeta.Add(new Vector4(nonce0, 0f, nonce1, 1f));
-                        uvSplitSecond.Add(new Vector2(nonce1, 1f));
+                        uvMeta.Add(Vector4.zero);
+                        uvSplitSecond.Add(Vector2.zero);
                         continue;
                     }
 
@@ -579,11 +478,10 @@ namespace OpenAvatarShield.Editor
 
                     Vector3 nDirect = skinA.MultiplyVector(rawN);
                     Vector3 nInvT = invTransA.MultiplyVector(rawN);
-                    if (nDirect.sqrMagnitude < 1e-4f || nInvT.sqrMagnitude < 1e-4f)
+                    if (nDirect.sqrMagnitude < 1e-10f || nInvT.sqrMagnitude < 1e-10f)
                     {
-                        skippedDegenerateCount++;
-                        uvMeta.Add(new Vector4(nonce0, 0f, nonce1, 1f));
-                        uvSplitSecond.Add(new Vector2(nonce1, 1f));
+                        uvMeta.Add(Vector4.zero);
+                        uvSplitSecond.Add(Vector2.zero);
                         continue;
                     }
 
@@ -596,8 +494,8 @@ namespace OpenAvatarShield.Editor
                         amp = Mathf.Min(amp, anisoCap);
                         if (amp <= 1e-6f)
                         {
-                            uvMeta.Add(new Vector4(nonce0, 0f, nonce1, 1f));
-                            uvSplitSecond.Add(new Vector2(nonce1, 1f));
+                            uvMeta.Add(Vector4.zero);
+                            uvSplitSecond.Add(Vector2.zero);
                             continue;
                         }
                     }
@@ -605,11 +503,10 @@ namespace OpenAvatarShield.Editor
                     Vector3 tDirect = skinA.MultiplyVector(tRawXyz);
                     Vector3 tProj = tDirect - N * Vector3.Dot(tDirect, N);
                     float tLenSq = tProj.sqrMagnitude;
-                    if (tLenSq < 1e-4f)
+                    if (tLenSq < 1e-10f)
                     {
-                        skippedDegenerateCount++;
-                        uvMeta.Add(new Vector4(nonce0, 0f, nonce1, 1f));
-                        uvSplitSecond.Add(new Vector2(nonce1, 1f));
+                        uvMeta.Add(Vector4.zero);
+                        uvSplitSecond.Add(Vector2.zero);
                         continue;
                     }
 
@@ -622,11 +519,10 @@ namespace OpenAvatarShield.Editor
                     N = rawN / Mathf.Sqrt(nLenSq);
                     Vector3 tProj = tRawXyz - N * Vector3.Dot(tRawXyz, N);
                     float tLenSq = tProj.sqrMagnitude;
-                    if (tLenSq < 1e-4f)
+                    if (tLenSq < 1e-10f)
                     {
-                        skippedDegenerateCount++;
-                        uvMeta.Add(new Vector4(nonce0, 0f, nonce1, 1f));
-                        uvSplitSecond.Add(new Vector2(nonce1, 1f));
+                        uvMeta.Add(Vector4.zero);
+                        uvSplitSecond.Add(Vector2.zero);
                         continue;
                     }
                     T = tProj / Mathf.Sqrt(tLenSq);
@@ -649,24 +545,6 @@ namespace OpenAvatarShield.Editor
                 uvMeta.Add(new Vector4(nonce0, amp, nonce1, 1.0f));
                 uvSplitSecond.Add(new Vector2(nonce1, 1.0f));
                 displacedCount++;
-            }
-
-            if (anyUvEncrypted)
-            {
-                mesh.uv = uv0Arr;
-                if (renderer != null)
-                {
-                    state.UvEncryptedRenderers.Add(renderer);
-                }
-                state.UvEncryptedMeshCount++;
-            }
-
-            if (scaledBoneCount > 0 || skippedDegenerateCount > 0)
-            {
-                Debug.Log(
-                    $"[OpenAvatarShield] 网格 '{srcMesh.name}' 绑定姿态骨骼缩放自适应补偿已生效：" +
-                    $"检测到 {scaledBoneCount} 根非 1.0 缩放骨骼（最大偏差 '{worstBone ?? "N/A"}' scale=({worstScale.x:F3},{worstScale.y:F3},{worstScale.z:F3})），" +
-                    $"跳过退化/镜像骨骼顶点 {skippedDegenerateCount} 个。");
             }
 
             mesh.vertices = vertices;
@@ -729,7 +607,7 @@ namespace OpenAvatarShield.Editor
                     for (int i = 0; i < vertCount; i++)
                     {
                         if (!flags[i] &&
-                            (deltaNormals[i].sqrMagnitude > 1e-10f || deltaTangents[i].sqrMagnitude > 1e-10f))
+                            (deltaNormals[i].sqrMagnitude > 1e-8f || deltaTangents[i].sqrMagnitude > 1e-8f))
                         {
                             flags[i] = true;
                         }

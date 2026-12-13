@@ -36,7 +36,6 @@ namespace OpenAvatarShield.Editor
         public HashSet<Renderer> ExcludedRenderers { get; } = new HashSet<Renderer>();
         public HashSet<Renderer> FallbackRenderers { get; } = new HashSet<Renderer>();
         public HashSet<Renderer> ProtectedRenderers { get; } = new HashSet<Renderer>();
-        public HashSet<Renderer> UvEncryptedRenderers { get; } = new HashSet<Renderer>();
         public Dictionary<Material, Material> ClonedMaterials { get; } = new Dictionary<Material, Material>();
         public List<Material> AllClonedMaterials { get; } = new List<Material>();
         public List<Texture2D> EncryptedTextures { get; } = new List<Texture2D>();
@@ -77,7 +76,6 @@ namespace OpenAvatarShield.Editor
 
         public int ScrambledMeshCount { get; set; }
         public int ScrambledVertexCount { get; set; }
-        public int UvEncryptedMeshCount { get; set; }
         public int ObfuscatedMaterialCount { get; set; }
         public int EncryptedTextureCount { get; set; }
         public int SkippedRendererCount { get; set; }

@@ -18,8 +18,10 @@ namespace OpenAvatarShield.Editor
         public const string MainTexPropertyName = "_MainTex";
         public const string OasMainTexPropertyName = "_OasMainTex";
 
-        // lilToon feature-toggle float -> texture slots that are inert when toggle < 0.5
+        // lilToon runtime HLSL feature-toggle float -> texture slots that are inert when toggle < 0.5
         // yet would still pull unencrypted original textures into .vrca if left assigned.
+        // Note: Outline/Fur/Dissolve are controlled by shader variant or _DissolveParams.x (not _UseOutline/_UseFur/_UseDissolve),
+        // so they are checked separately below.
         private static readonly (string ToggleProp, string[] TexSlots)[] DisabledFeatureTextureSlots =
         {
             ("_UseShadow", new[] { "_ShadowColorTex", "_Shadow2ndColorTex", "_Shadow3rdColorTex", "_ShadowBorderMask", "_ShadowBlurMask", "_ShadowStrengthMask" }),
@@ -31,14 +33,15 @@ namespace OpenAvatarShield.Editor
             ("_UseRim", new[] { "_RimColorTex" }),
             ("_UseMatCap", new[] { "_MatCapTex", "_MatCapBlendMask", "_MatCapBumpMap" }),
             ("_UseMatCap2nd", new[] { "_MatCap2ndTex", "_MatCap2ndBlendMask", "_MatCap2ndBumpMap" }),
-            ("_UseOutline", new[] { "_OutlineTex", "_OutlineWidthMask" }),
             ("_UseBumpMap", new[] { "_BumpMap" }),
             ("_UseBump2ndMap", new[] { "_Bump2ndMap", "_Bump2ndScaleMask" }),
             ("_UseReflection", new[] { "_SmoothnessTex", "_MetallicGlossMap", "_ReflectionColorTex" }),
-            ("_UseGlitter", new[] { "_GlitterColorTex" }),
-            ("_UseFur", new[] { "_FurNoiseMask", "_FurMask", "_FurLengthMask" }),
-            ("_UseDissolve", new[] { "_DissolveMask", "_DissolveNoiseMask" })
+            ("_UseGlitter", new[] { "_GlitterColorTex" })
         };
+
+        private static readonly string[] OutlineTextureSlots = { "_OutlineTex", "_OutlineWidthMask", "_OutlineVectorTex" };
+        private static readonly string[] FurTextureSlots = { "_FurNoiseMask", "_FurMask", "_FurLengthMask" };
+        private static readonly string[] DissolveTextureSlots = { "_DissolveMask", "_DissolveNoiseMask" };
 
         public override string DisplayName => "OpenAvatarShield: 0-CRT Feistel Texture Encryption";
 
@@ -124,13 +127,31 @@ namespace OpenAvatarShield.Editor
             if (encryptedBySource.Count > 0)
             {
                 var encryptedSources = new HashSet<Texture2D>(encryptedBySource.Keys);
-                ScrubAndAuditLeakedTextureRefs(state.AllClonedMaterials, encryptedSources);
+                ScrubAndAuditLeakedTextureRefs(state.AllClonedMaterials, encryptedSources, state.AnimatedMaterialProperties);
+            }
+        }
+
+        private static void TryScrubSlotsIfMatch(
+            Material mat,
+            string[] slots,
+            HashSet<Texture2D> encryptedSources,
+            HashSet<string> slotsToPurge)
+        {
+            for (int s = 0; s < slots.Length; s++)
+            {
+                string slot = slots[s];
+                if (mat.HasProperty(slot) && mat.GetTexture(slot) is Texture2D t && encryptedSources.Contains(t))
+                {
+                    mat.SetTexture(slot, null);
+                    slotsToPurge.Add(slot);
+                }
             }
         }
 
         private static void ScrubAndAuditLeakedTextureRefs(
             List<Material> clonedMaterials,
-            HashSet<Texture2D> encryptedSources)
+            HashSet<Texture2D> encryptedSources,
+            HashSet<string> animatedProperties)
         {
             for (int m = 0; m < clonedMaterials.Count; m++)
             {
@@ -148,19 +169,35 @@ namespace OpenAvatarShield.Editor
                 for (int f = 0; f < DisabledFeatureTextureSlots.Length; f++)
                 {
                     var (toggleProp, texSlots) = DisabledFeatureTextureSlots[f];
-                    if (!mat.HasProperty(toggleProp) || mat.GetFloat(toggleProp) >= 0.5f)
+                    if ((animatedProperties != null && animatedProperties.Contains(toggleProp)) ||
+                        !mat.HasProperty(toggleProp) ||
+                        mat.GetFloat(toggleProp) >= 0.5f)
                     {
                         continue;
                     }
-                    for (int s = 0; s < texSlots.Length; s++)
-                    {
-                        string slot = texSlots[s];
-                        if (mat.HasProperty(slot) && mat.GetTexture(slot) is Texture2D t && encryptedSources.Contains(t))
-                        {
-                            mat.SetTexture(slot, null);
-                            slotsToPurge.Add(slot);
-                        }
-                    }
+                    TryScrubSlotsIfMatch(mat, texSlots, encryptedSources, slotsToPurge);
+                }
+
+                string shaderName = mat.shader != null ? mat.shader.name : string.Empty;
+
+                bool outlineActive = shaderName.IndexOf("Outline", System.StringComparison.OrdinalIgnoreCase) >= 0
+                    || (mat.HasProperty("_UseOutline") && mat.GetFloat("_UseOutline") >= 0.5f)
+                    || (animatedProperties != null && animatedProperties.Contains("_UseOutline"));
+                if (!outlineActive)
+                {
+                    TryScrubSlotsIfMatch(mat, OutlineTextureSlots, encryptedSources, slotsToPurge);
+                }
+
+                if (shaderName.IndexOf("Fur", System.StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    TryScrubSlotsIfMatch(mat, FurTextureSlots, encryptedSources, slotsToPurge);
+                }
+
+                if (mat.HasProperty("_DissolveParams") &&
+                    Mathf.Abs(mat.GetVector("_DissolveParams").x) < 0.5f &&
+                    (animatedProperties == null || !animatedProperties.Contains("_DissolveParams")))
+                {
+                    TryScrubSlotsIfMatch(mat, DissolveTextureSlots, encryptedSources, slotsToPurge);
                 }
 
                 // 3. Remove purged disabled slots from m_SavedProperties.m_TexEnvs and audit any remaining active slot leaks.

@@ -13,7 +13,7 @@ using VRC.Core;
 namespace OpenAvatarShield.Editor
 {
     /// <summary>
-    /// Top-level NDMF plugin entry for OpenAvatarShield (v1.0.1).
+    /// Top-level NDMF plugin entry for OpenAvatarShield (v1.0.2).
     /// Key-isolated 56-bit OSC XTEA-64/128: key lives only in the external authenticated local vault,
     /// zero LUTs, zero CRTs, 1-state FX pass-through.
     /// </summary>

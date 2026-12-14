@@ -328,17 +328,43 @@ namespace OpenAvatarShield.Editor
             }
         }
 
+        private static bool HasTextureSlot(Material mat, string prop)
+        {
+            return mat.HasProperty(prop) && mat.GetTexture(prop) != null;
+        }
+
+        private static bool IsFeatureOn(Material mat, string prop)
+        {
+            return mat.HasProperty(prop) && mat.GetFloat(prop) >= 0.5f;
+        }
+
         private static int ApplyStaticMaterialObfuscation(Material mat, ShieldBuildContext state)
         {
             int mask = 0;
             var animProps = state.AnimatedMaterialProperties;
 
-            // Bit 0 (1): _MainTex_ST affine obfuscation (skip if animated, scrolling/rotating, or normal-mapped)
+            // Bit 0 (1): _MainTex_ST affine obfuscation.
+            // Skip if animated, scrolling/rotating, or if any vertex-stage / pre-OVERRIDE_MAIN consumer
+            // (lilToon outline masks/vectors, normal map, parallax, AudioLink vertex, shadow masks using ddx/ddy)
+            // reads _MainTex_ST before OVERRIDE_MAIN decrypts fd.uvMain.
+            bool isOutlineShader = mat.shader != null &&
+                mat.shader.name.IndexOf("Outline", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool usesVertexOrPreMainUv = isOutlineShader
+                || HasTextureSlot(mat, "_OutlineWidthMask")
+                || HasTextureSlot(mat, "_OutlineVectorTex")
+                || HasTextureSlot(mat, "_BumpMap")
+                || (IsFeatureOn(mat, "_UseParallax") && HasTextureSlot(mat, "_ParallaxMap"))
+                || (IsFeatureOn(mat, "_UseAudioLink") && IsFeatureOn(mat, "_AudioLink2Vertex"))
+                || (IsFeatureOn(mat, "_UseShadow") && (
+                    HasTextureSlot(mat, "_ShadowBorderMask") ||
+                    HasTextureSlot(mat, "_ShadowBlurMask") ||
+                    HasTextureSlot(mat, "_ShadowStrengthMask")));
+
             bool mainStSafe = !animProps.Contains("_MainTex_ST")
                 && !animProps.Contains("_MainTex")
                 && mat.HasProperty("_MainTex")
                 && (!mat.HasProperty("_MainTex_ScrollRotate") || mat.GetVector("_MainTex_ScrollRotate") == Vector4.zero)
-                && (!mat.HasProperty("_BumpMap") || mat.GetTexture("_BumpMap") == null);
+                && !usesVertexOrPreMainUv;
 
             if (mainStSafe)
             {

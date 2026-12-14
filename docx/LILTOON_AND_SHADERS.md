@@ -6,12 +6,12 @@
 
 如果你的工程安装了 **lilToon**（无论通过 VCC/VPM 安装在 `Packages/jp.lilxyzw.liltoon`，还是 `.unitypackage` 安装在 `Assets/lilToon`），**完全不需要手动改任何材质或写 Shader 代码**：
 
-1. 平时继续 **100% 使用原版 `lilToon`**（支持 `Opaque` / `Cutout` / `Transparent` / `OnePassTransparent` / `TwoPassTransparent` 及其全部 `+Outline` 共 10 种常用变体）。
+1. 平时继续 **100% 使用原版 `lilToon`**（支持 `Opaque` / `Cutout` / `Transparent` / `OnePassTransparent` / `TwoPassTransparent` 及其 `+Outline`、`FakeShadow`、`OutlineOnly*`、`Overlay*` 共 16 种常用变体）。
 2. 在 Avatar 根节点挂载 `OpenAvatarShield/Avatar Shield Config`，保持默认勾选 **`autoAdaptLilToon = true`**。
 3. 在 Inspector 中点一下 **「生成 / 刷新 lilToon 附带着色器」**（或顶部菜单 `Tools > OpenAvatarShield > Generate lilToon Companion Shaders`），插件会在 `Assets/OpenAvatarShield_Generated/lilToon/` 下按官方 `.lilcontainer` 规范生成完全匹配当前版本 `lilToon` 的附带变体，保留原版 `lilToonInspector` 与全部材质属性。
 4. 构建/上传时，NDMF 在内存中无损克隆材质并切换到附带变体（零 `AssetDatabase` 写入，兼容 Material Variant），原工程零改动。
 
-### lilToon 附带着色器钩子说明（`OAS_LILTOON_GEN_1_3`）
+### lilToon 附带着色器钩子说明（`OAS_LILTOON_GEN_1_4`）
 
 - **顶点输入需求**：声明 `LIL_REQUIRE_APP_NORMAL`、`LIL_REQUIRE_APP_TANGENT`、`LIL_REQUIRE_APP_TEXCOORD3`、`LIL_REQUIRE_APP_TEXCOORD4`。
 - **UV3/UV4 拆分重组**：`lilToon` 的 `appdata` 中 `uv3` 与 `uv4` 均为 `float2`。`MeshScramblePass` 同时写入 `UV3 = float4(nonce0, amp, nonce1, active)` 与 `UV4 = float2(nonce1, active)`，在 `LIL_CUSTOM_VERTEX_OS` 中通过 `float4(input.uv3, input.uv4)` 无损重组。
@@ -19,6 +19,7 @@
 - **0-CRT 贴图与材质还原（`OVERRIDE_MAIN`）**：
   - 在 `LIL_CUSTOM_TEXTURES` 中声明 `TEXTURE2D(_OasMainTex)`（复用 `sampler_MainTex`，零额外采样器槽位）。
   - 在 `OVERRIDE_MAIN` 中：若 `_OasMatObfuscated` 启用了 `_MainTex_ST` 混淆，先调用 `OasOscDecryptMainUv` 还原 `fd.uvMain`；若 `_OasTexEncrypted > 0.5` 则用 `LIL_SAMPLE_2D_GRAD(_OasMainTex, sampler_MainTex, ...)` 执行 16×16 Feistel + RGB 逆置乱采样，否则调用 `LIL_GET_MAIN_TEX`（确保 `_MainTex` 与 `sampler_MainTex` 永远不会被编译器剔除）；随后调用 `LIL_APPLY_MAIN_TONECORRECTION` 并乘以还原后的 `_Color`。
+- **`FakeShadow` 专用附带 Pass（`oas_pass_fakeshadow.hlsl`）**：原版 `lil_pass_forward_fakeshadow.hlsl` 未调用 `lilCustomVertexOS`，因此为 `_lil/[Optional] lilToonFakeShadow` 单独生成 `lts_fakeshadow.lilcontainer`、`oas_fakeshadow_brp.lilblock` 与 `oas_pass_fakeshadow.hlsl`，在假阴影偏移前完成 XTEA 顶点解密并支持 0-CRT 贴图与材质混淆还原。
 
 ---
 

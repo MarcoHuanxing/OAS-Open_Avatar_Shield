@@ -40,7 +40,7 @@ namespace OpenAvatarShield.Editor.Inspector
             serializedObject.Update();
             SerializedProperty opt = serializedObject.FindProperty("options");
 
-            EditorGUILayout.LabelField("OpenAvatarShield · 零 CRT 无损保护插件 (v1.0.2)", EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("OpenAvatarShield · 零 CRT 无损保护插件 (v1.0.3)", EditorStyles.boldLabel);
 
             string bpId = AvatarShieldPlugin.ResolveBlueprintId(config.gameObject, config.options);
 

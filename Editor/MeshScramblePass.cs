@@ -229,6 +229,21 @@ namespace OpenAvatarShield.Editor
                 }
             }
 
+            // Unity renders any extra material slots beyond mesh.subMeshCount as overlay passes on the last submesh
+            // (e.g., lilToonFakeShadow / OutlineOnly / Overlay stacked on a 1-submesh Hair renderer).
+            int lastSub = subMeshCount - 1;
+            for (int extra = subMeshCount; extra < mats.Length; extra++)
+            {
+                Material m = mats[extra];
+                if (!IsMaterialSupported(m, autoSwapUnsupported, autoAdaptLilToon))
+                {
+                    subSupported[lastSub] = false;
+                    string matName = m != null ? m.name : "null";
+                    string shName = (m != null && m.shader != null) ? m.shader.name : "null";
+                    unsupportedDetails.Add($"extraSlot#{extra}->sub#{lastSub}:{matName}({shName})");
+                }
+            }
+
             if (unsupportedDetails.Count == 0)
             {
                 return null;

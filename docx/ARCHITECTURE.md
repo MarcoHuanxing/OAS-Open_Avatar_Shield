@@ -1,4 +1,4 @@
-# OpenAvatarShield 系统架构与技术白皮书 (`v1.0.2`)
+# OpenAvatarShield 系统架构与技术白皮书 (`v1.0.3`)
 
 本文档面向开发者与进阶用户，详细说明 OpenAvatarShield 的零 CRT 密码学设计、`avtr_` 蓝图加盐机制、骨骼缩放补偿数学、0-CRT 贴图与材质防回退方案、棍木全量混淆白名单体系及安全边界。
 
@@ -6,7 +6,7 @@
 
 ## 1. 核心特性与技术指标
 
-| 维度 | **OpenAvatarShield v1.0.2 (`OSC XTEA`)** |
+| 维度 | **OpenAvatarShield v1.0.3 (`OSC XTEA`)** |
 | --- | --- |
 | **密钥存放位置** | **按模型独立保存 `<蓝图ID>.oas.json`（绝不入 `.vrca`）** |
 | **离线防盗强度** | **$2^{56}$ 密码学隔离 + `avtr_` HMAC 加盐（无密钥离线不可解）** |

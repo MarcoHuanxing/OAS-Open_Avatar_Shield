@@ -11,13 +11,14 @@ namespace OpenAvatarShield.Editor
     /// Zero-material-loss companion adapter for stock lilToon shaders (jp.lilxyzw.liltoon / Assets/lilToon).
     /// Uses lilToon's official .lilcontainer custom shader architecture: generates lilCustomShaderDatas.lilblock,
     /// lilCustomShaderProperties.lilblock, lilCustomShaderInsert.lilblock, custom.hlsl, custom_insert.hlsl,
-    /// 3 ltspass_*.lilcontainer pass providers, and 10 lts*.lilcontainer wrappers under
+    /// oas_fakeshadow_brp.lilblock, oas_pass_fakeshadow.hlsl, 3 ltspass_*.lilcontainer pass providers, and
+    /// 16 lts*.lilcontainer wrappers (10 core + FakeShadow / OutlineOnly* / Overlay*) under
     /// Assets/OpenAvatarShield_Generated/lilToon/. Zero compile errors when lilToon is not installed.
     /// </summary>
     internal static class LilToonAdapter
     {
         public const string GeneratedRootAssetDir = "Assets/OpenAvatarShield_Generated/lilToon";
-        public const string GeneratorVersionMarker = "OAS_LILTOON_GEN_1_3";
+        public const string GeneratorVersionMarker = "OAS_LILTOON_GEN_1_4";
 
         private static readonly string[] RequiredCompanionProperties =
         {
@@ -38,6 +39,7 @@ namespace OpenAvatarShield.Editor
             public string SubShaderTags;
             public string BrpUsePass;
             public string SrpUsePass;
+            public bool IsStandaloneCustomContainer;
         }
 
         internal static readonly VariantSpec[] SupportedVariants =
@@ -162,6 +164,79 @@ namespace OpenAvatarShield.Editor
                 BrpUsePass = "DefaultUsePassOutlineNoForwardAddTwo",
                 SrpUsePass = "DefaultUsePassOutline"
             },
+            new VariantSpec
+            {
+                StockShaderName = "_lil/[Optional] lilToonFakeShadow",
+                ShortKey = "FakeShadow",
+                IsPrimaryVisible = false,
+                ContainerFileName = "lts_fakeshadow.lilcontainer",
+                PropsBlock = "DefaultFakeShadow",
+                PassName = null,
+                SubShaderTags = "{\"RenderType\" = \"Transparent\" \"Queue\" = \"AlphaTest+55\"}",
+                BrpUsePass = "oas_fakeshadow_brp.lilblock",
+                SrpUsePass = "DefaultFakeShadow",
+                IsStandaloneCustomContainer = true
+            },
+            new VariantSpec
+            {
+                StockShaderName = "_lil/[Optional] lilToonOutlineOnly",
+                ShortKey = "OutlineOnly",
+                IsPrimaryVisible = false,
+                ContainerFileName = "lts_oo.lilcontainer",
+                PropsBlock = "DefaultOpaque",
+                PassName = "ltspass_opaque",
+                SubShaderTags = "{\"RenderType\" = \"Opaque\" \"Queue\" = \"Geometry\"}",
+                BrpUsePass = "DefaultUsePassOutlineOnly",
+                SrpUsePass = "DefaultUsePassOutlineOnly"
+            },
+            new VariantSpec
+            {
+                StockShaderName = "_lil/[Optional] lilToonOutlineOnlyCutout",
+                ShortKey = "OutlineOnlyCutout",
+                IsPrimaryVisible = false,
+                ContainerFileName = "lts_cutout_oo.lilcontainer",
+                PropsBlock = "DefaultCutout",
+                PassName = "ltspass_cutout",
+                SubShaderTags = "{\"RenderType\" = \"TransparentCutout\" \"Queue\" = \"AlphaTest\"}",
+                BrpUsePass = "DefaultUsePassOutlineOnly",
+                SrpUsePass = "DefaultUsePassOutlineOnly"
+            },
+            new VariantSpec
+            {
+                StockShaderName = "_lil/[Optional] lilToonOutlineOnlyTransparent",
+                ShortKey = "OutlineOnlyTransparent",
+                IsPrimaryVisible = false,
+                ContainerFileName = "lts_trans_oo.lilcontainer",
+                PropsBlock = "DefaultTransparent",
+                PassName = "ltspass_transparent",
+                SubShaderTags = "{\"RenderType\" = \"TransparentCutout\" \"Queue\" = \"AlphaTest+10\"}",
+                BrpUsePass = "DefaultUsePassOutlineOnly",
+                SrpUsePass = "DefaultUsePassOutlineOnly"
+            },
+            new VariantSpec
+            {
+                StockShaderName = "_lil/[Optional] lilToonOverlay",
+                ShortKey = "Overlay",
+                IsPrimaryVisible = false,
+                ContainerFileName = "lts_overlay.lilcontainer",
+                PropsBlock = "DefaultTransparent",
+                PassName = "ltspass_transparent",
+                SubShaderTags = "{\"RenderType\" = \"TransparentCutout\" \"Queue\" = \"AlphaTest+10\"}",
+                BrpUsePass = "DefaultUsePassOverlay",
+                SrpUsePass = "DefaultUsePassOverlay"
+            },
+            new VariantSpec
+            {
+                StockShaderName = "_lil/[Optional] lilToonOverlayOnePass",
+                ShortKey = "OverlayOnePass",
+                IsPrimaryVisible = false,
+                ContainerFileName = "lts_overlay_one.lilcontainer",
+                PropsBlock = "DefaultTransparent",
+                PassName = "ltspass_transparent",
+                SubShaderTags = "{\"RenderType\" = \"TransparentCutout\" \"Queue\" = \"AlphaTest+10\"}",
+                BrpUsePass = "DefaultUsePassOverlayNoForwardAdd",
+                SrpUsePass = "DefaultUsePassOverlay"
+            },
         };
 
         private static readonly Dictionary<string, VariantSpec> VariantByStockName = BuildLookup();
@@ -230,19 +305,21 @@ namespace OpenAvatarShield.Editor
 
         public static bool HasGeneratedCompanionShader()
         {
-            string requiredProp = MeshScramblePass.OscSaltLoPropertyName;
             string passOpaquePath = GetContainerAssetPath("ltspass_opaque.lilcontainer");
+            string fakeShadowPath = GetContainerAssetPath("lts_fakeshadow.lilcontainer");
             Shader opaqueSh = AssetDatabase.LoadAssetAtPath<Shader>(GetContainerAssetPath("lts.lilcontainer"));
             Shader outlineSh = AssetDatabase.LoadAssetAtPath<Shader>(GetContainerAssetPath("lts_o.lilcontainer"));
             Shader passOpaqueSh = AssetDatabase.LoadAssetAtPath<Shader>(passOpaquePath);
-            if (opaqueSh == null || outlineSh == null || passOpaqueSh == null)
+            Shader fakeShadowSh = AssetDatabase.LoadAssetAtPath<Shader>(fakeShadowPath);
+            if (opaqueSh == null || outlineSh == null || passOpaqueSh == null || fakeShadowSh == null)
             {
                 return false;
             }
 
             if (ShaderUtil.ShaderHasError(opaqueSh) ||
                 ShaderUtil.ShaderHasError(outlineSh) ||
-                ShaderUtil.ShaderHasError(passOpaqueSh))
+                ShaderUtil.ShaderHasError(passOpaqueSh) ||
+                ShaderUtil.ShaderHasError(fakeShadowSh))
             {
                 return false;
             }
@@ -250,7 +327,9 @@ namespace OpenAvatarShield.Editor
             for (int i = 0; i < RequiredCompanionProperties.Length; i++)
             {
                 string prop = RequiredCompanionProperties[i];
-                if (opaqueSh.FindPropertyIndex(prop) < 0 || outlineSh.FindPropertyIndex(prop) < 0)
+                if (opaqueSh.FindPropertyIndex(prop) < 0 ||
+                    outlineSh.FindPropertyIndex(prop) < 0 ||
+                    fakeShadowSh.FindPropertyIndex(prop) < 0)
                 {
                     return false;
                 }
@@ -262,10 +341,18 @@ namespace OpenAvatarShield.Editor
                 return false;
             }
 
+            if (TryReadShaderSourceSubAsset(fakeShadowPath, out string fsSource) &&
+                (!fsSource.Contains("oas_pass_fakeshadow.hlsl") || !fsSource.Contains("custom.hlsl") || !fsSource.Contains("custom_insert.hlsl")))
+            {
+                return false;
+            }
+
             string projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
             string customHlslPath = Path.GetFullPath(Path.Combine(projectRoot, GeneratedRootAssetDir, "custom.hlsl"));
             string customInsertPath = Path.GetFullPath(Path.Combine(projectRoot, GeneratedRootAssetDir, "custom_insert.hlsl"));
-            if (!File.Exists(customHlslPath) || !File.Exists(customInsertPath))
+            string fsBlockPath = Path.GetFullPath(Path.Combine(projectRoot, GeneratedRootAssetDir, "oas_fakeshadow_brp.lilblock"));
+            string fsPassPath = Path.GetFullPath(Path.Combine(projectRoot, GeneratedRootAssetDir, "oas_pass_fakeshadow.hlsl"));
+            if (!File.Exists(customHlslPath) || !File.Exists(customInsertPath) || !File.Exists(fsBlockPath) || !File.Exists(fsPassPath))
             {
                 return false;
             }
@@ -273,13 +360,16 @@ namespace OpenAvatarShield.Editor
             {
                 string customHlsl = File.ReadAllText(customHlslPath, Encoding.UTF8);
                 string customInsert = File.ReadAllText(customInsertPath, Encoding.UTF8);
+                string fsPass = File.ReadAllText(fsPassPath, Encoding.UTF8);
                 return customHlsl.Contains(GeneratorVersionMarker)
                     && customHlsl.Contains("OasOscDecryptVertexWithParams")
                     && customHlsl.Contains("OVERRIDE_MAIN")
                     && customHlsl.Contains("_OasMainTex")
                     && customInsert.Contains(GeneratorVersionMarker)
                     && customInsert.Contains("OpenAvatarShieldOsc.hlsl")
-                    && customInsert.Contains("OpenAvatarShieldTex.hlsl");
+                    && customInsert.Contains("OpenAvatarShieldTex.hlsl")
+                    && fsPass.Contains(GeneratorVersionMarker)
+                    && fsPass.Contains("OasOscDecryptVertexWithParams");
             }
             catch
             {
@@ -318,11 +408,17 @@ namespace OpenAvatarShield.Editor
 
             Shader opaqueSh = AssetDatabase.LoadAssetAtPath<Shader>(GetContainerAssetPath("lts.lilcontainer"));
             Shader outlineSh = AssetDatabase.LoadAssetAtPath<Shader>(outlineContainerPath);
+            string fakeShadowPath = GetContainerAssetPath("lts_fakeshadow.lilcontainer");
+            Shader fakeShadowSh = AssetDatabase.LoadAssetAtPath<Shader>(fakeShadowPath);
             if (opaqueSh == null || outlineSh == null)
             {
                 var mainObj = AssetDatabase.LoadMainAssetAtPath(outlineContainerPath);
                 string typeName = mainObj != null ? mainObj.GetType().FullName : "null";
                 return $"外壳容器 '{outlineContainerPath}' 未导入为 Shader（MainAsset={typeName}）";
+            }
+            if (fakeShadowSh == null)
+            {
+                return $"FakeShadow 容器 '{fakeShadowPath}' 缺失或未导入为 Shader（期望 {GeneratorVersionMarker}，请重新点击生成）";
             }
             if (ShaderUtil.ShaderHasError(opaqueSh))
             {
@@ -332,10 +428,19 @@ namespace OpenAvatarShield.Editor
             {
                 return $"外壳容器 lts_o.lilcontainer 编译失败：{DescribeShaderDiagnostics(outlineSh, requiredProp)}";
             }
+            if (ShaderUtil.ShaderHasError(fakeShadowSh))
+            {
+                return $"FakeShadow 容器 lts_fakeshadow.lilcontainer 编译失败：{DescribeShaderDiagnostics(fakeShadowSh, requiredProp)}";
+            }
+            if (TryReadShaderSourceSubAsset(fakeShadowPath, out string fsSource) &&
+                (!fsSource.Contains("oas_pass_fakeshadow.hlsl") || !fsSource.Contains("custom.hlsl") || !fsSource.Contains("custom_insert.hlsl")))
+            {
+                return "FakeShadow 容器源码缺少 oas_pass_fakeshadow.hlsl / custom.hlsl / custom_insert.hlsl 引用，请重新点击生成。";
+            }
             for (int i = 0; i < RequiredCompanionProperties.Length; i++)
             {
                 string prop = RequiredCompanionProperties[i];
-                if (opaqueSh.FindPropertyIndex(prop) < 0 || outlineSh.FindPropertyIndex(prop) < 0)
+                if (opaqueSh.FindPropertyIndex(prop) < 0 || outlineSh.FindPropertyIndex(prop) < 0 || fakeShadowSh.FindPropertyIndex(prop) < 0)
                 {
                     return $"外壳容器缺少属性 '{prop}'：{DescribeShaderDiagnostics(outlineSh, prop)}";
                 }
@@ -366,6 +471,18 @@ namespace OpenAvatarShield.Editor
                 !customInsertText.Contains("OpenAvatarShieldTex.hlsl"))
             {
                 return $"custom_insert.hlsl 版本不匹配或缺少头文件引用（期望 {GeneratorVersionMarker}，请重新点击生成）";
+            }
+
+            string fsBlockPath = Path.GetFullPath(Path.Combine(projectRoot, GeneratedRootAssetDir, "oas_fakeshadow_brp.lilblock"));
+            string fsPassPath = Path.GetFullPath(Path.Combine(projectRoot, GeneratedRootAssetDir, "oas_pass_fakeshadow.hlsl"));
+            if (!File.Exists(fsBlockPath) || !File.Exists(fsPassPath))
+            {
+                return $"FakeShadow 支持文件缺失（期望 {GeneratorVersionMarker}，请重新点击生成）";
+            }
+            string fsPassText = File.ReadAllText(fsPassPath, Encoding.UTF8);
+            if (!fsPassText.Contains(GeneratorVersionMarker) || !fsPassText.Contains("OasOscDecryptVertexWithParams"))
+            {
+                return $"oas_pass_fakeshadow.hlsl 版本不匹配或缺少解密调用（期望 {GeneratorVersionMarker}，请重新点击生成）";
             }
 
             return "lilToon 附带着色器已就绪";
@@ -481,20 +598,24 @@ namespace OpenAvatarShield.Editor
 
             Directory.CreateDirectory(outAbsDir);
 
-            // Stage 1: Write, refresh & force-reimport the 5 shared official lilToon custom shader support files
+            // Stage 1: Write, refresh & force-reimport the 7 shared official lilToon custom shader support files
             string[] supportFileNames =
             {
                 "lilCustomShaderDatas.lilblock",
                 "lilCustomShaderProperties.lilblock",
                 "lilCustomShaderInsert.lilblock",
                 "custom.hlsl",
-                "custom_insert.hlsl"
+                "custom_insert.hlsl",
+                "oas_fakeshadow_brp.lilblock",
+                "oas_pass_fakeshadow.hlsl"
             };
             File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[0]), BuildDatasBlock(), utf8NoBom);
             File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[1]), BuildPropertiesBlock(), utf8NoBom);
             File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[2]), "#include \"custom_insert.hlsl\"\n", utf8NoBom);
             File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[3]), BuildCustomHlsl(), utf8NoBom);
             File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[4]), BuildCustomInsertHlsl(oasOscIncludePath, oasTexIncludePath), utf8NoBom);
+            File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[5]), BuildFakeShadowBrpBlock(), utf8NoBom);
+            File.WriteAllText(Path.Combine(outAbsDir, supportFileNames[6]), BuildFakeShadowPassHlsl(), utf8NoBom);
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
             for (int i = 0; i < supportFileNames.Length; i++)
             {
@@ -580,6 +701,7 @@ namespace OpenAvatarShield.Editor
 
             string generatedCustomHlsl = Path.Combine(outAbsDir, "custom.hlsl");
             string generatedCustomInsert = Path.Combine(outAbsDir, "custom_insert.hlsl");
+            string generatedFakeShadowPass = Path.Combine(outAbsDir, "oas_pass_fakeshadow.hlsl");
             if (!File.Exists(generatedCustomHlsl) || !File.ReadAllText(generatedCustomHlsl, Encoding.UTF8).Contains("OasOscDecryptVertexWithParams"))
             {
                 errCount++;
@@ -591,6 +713,18 @@ namespace OpenAvatarShield.Editor
             {
                 errCount++;
                 Debug.LogError("[OpenAvatarShield] 生成的 custom_insert.hlsl 缺少 OpenAvatarShieldOsc.hlsl / OpenAvatarShieldTex.hlsl 引用！");
+            }
+            if (!File.Exists(generatedFakeShadowPass) || !File.ReadAllText(generatedFakeShadowPass, Encoding.UTF8).Contains("OasOscDecryptVertexWithParams"))
+            {
+                errCount++;
+                Debug.LogError("[OpenAvatarShield] 生成的 oas_pass_fakeshadow.hlsl 缺少 OasOscDecryptVertexWithParams 解密调用！");
+            }
+            string fakeShadowContainerPath = GetContainerAssetPath("lts_fakeshadow.lilcontainer");
+            if (TryReadShaderSourceSubAsset(fakeShadowContainerPath, out string fsContainerSource) &&
+                (!fsContainerSource.Contains("oas_pass_fakeshadow.hlsl") || !fsContainerSource.Contains("custom.hlsl") || !fsContainerSource.Contains("custom_insert.hlsl")))
+            {
+                errCount++;
+                Debug.LogError($"[OpenAvatarShield] FakeShadow 容器 '{fakeShadowContainerPath}' 源码缺少 oas_pass_fakeshadow.hlsl / custom.hlsl / custom_insert.hlsl 引用！");
             }
 
             foreach (var p in wrapperPaths)
@@ -663,6 +797,31 @@ namespace OpenAvatarShield.Editor
 
         private static string BuildWrapperContainer(VariantSpec spec, string targetShaderName)
         {
+            if (spec.IsStandaloneCustomContainer)
+            {
+                return
+                    $"Shader \"{targetShaderName}\"\n" +
+                    "{\n" +
+                    "    Properties\n" +
+                    "    {\n" +
+                    $"        lilProperties \"{spec.PropsBlock}\"\n" +
+                    "        lilProperties \"lilCustomShaderProperties.lilblock\"\n" +
+                    "    }\n" +
+                    "\n" +
+                    "    HLSLINCLUDE\n" +
+                    "        #include \"custom.hlsl\"\n" +
+                    "    ENDHLSL\n" +
+                    "\n" +
+                    "    lilSubShaderInsert \"lilCustomShaderInsert.lilblock\"\n" +
+                    $"    lilSubShaderTags {spec.SubShaderTags}\n" +
+                    $"    lilSubShaderBRP \"{spec.BrpUsePass}\"\n" +
+                    $"    lilSubShaderURP \"{spec.SrpUsePass}\"\n" +
+                    $"    lilSubShaderHDRP \"{spec.SrpUsePass}\"\n" +
+                    "\n" +
+                    "    CustomEditor \"*LIL_EDITOR_NAME*\"\n" +
+                    "}\n";
+            }
+
             return
                 $"Shader \"{targetShaderName}\"\n" +
                 "{\n" +
@@ -756,6 +915,195 @@ namespace OpenAvatarShield.Editor
                 "    #else\n" +
                 "        #define OAS_SYNC_INPUT_POS(p) input.positionOS.xyz = (p);\n" +
                 "    #endif\n" +
+                "#endif\n";
+        }
+
+        private static string BuildFakeShadowBrpBlock()
+        {
+            return
+                "    SubShader\n" +
+                "    {\n" +
+                "        Tags {*LIL_SUBSHADER_TAGS*}\n" +
+                "        HLSLINCLUDE\n" +
+                "            *LIL_SHADER_SETTING*\n" +
+                "            #pragma target 4.0\n" +
+                "            #pragma fragmentoption ARB_precision_hint_fastest\n" +
+                "            #define LIL_FAKESHADOW\n" +
+                "\n" +
+                "            #pragma lil_skip_variants_shadows\n" +
+                "            #pragma lil_skip_variants_lightmaps\n" +
+                "            #pragma lil_skip_variants_decals\n" +
+                "            #pragma lil_skip_variants_addlight\n" +
+                "            #pragma lil_skip_variants_addlightshadows\n" +
+                "            #pragma lil_skip_variants_probevolumes\n" +
+                "            #pragma lil_skip_variants_ao\n" +
+                "            #pragma lil_skip_variants_reflections\n" +
+                "        ENDHLSL\n" +
+                "\n" +
+                "        *LIL_INSERT_PASS_PRE*\n" +
+                "\n" +
+                "        Pass\n" +
+                "        {\n" +
+                "            Name \"FORWARD\"\n" +
+                "            Tags {\"LightMode\" = \"*LIL_LIGHTMODE_FORWARD_0*\"}\n" +
+                "\n" +
+                "            Stencil\n" +
+                "            {\n" +
+                "                Ref [_StencilRef]\n" +
+                "                ReadMask [_StencilReadMask]\n" +
+                "                WriteMask [_StencilWriteMask]\n" +
+                "                Comp [_StencilComp]\n" +
+                "                Pass [_StencilPass]\n" +
+                "                Fail [_StencilFail]\n" +
+                "                ZFail [_StencilZFail]\n" +
+                "            }\n" +
+                "            Cull [_Cull]\n" +
+                "            ZClip [_ZClip]\n" +
+                "            ZWrite [_ZWrite]\n" +
+                "            ZTest [_ZTest]\n" +
+                "            ColorMask [_ColorMask]\n" +
+                "            Offset [_OffsetFactor], [_OffsetUnits]\n" +
+                "            BlendOp [_BlendOp], [_BlendOpAlpha]\n" +
+                "            Blend [_SrcBlend] [_DstBlend], [_SrcBlendAlpha] [_DstBlendAlpha]\n" +
+                "            AlphaToMask [_AlphaToMask]\n" +
+                "\n" +
+                "            HLSLPROGRAM\n" +
+                "\n" +
+                "            #pragma vertex vert\n" +
+                "            #pragma fragment frag\n" +
+                "            #pragma lil_multi_compile_forward\n" +
+                "\n" +
+                "            #include \"Includes/lil_pipeline_brp.hlsl\"\n" +
+                "            #include \"Includes/lil_common.hlsl\"\n" +
+                "            *LIL_SUBSHADER_INSERT*\n" +
+                "\n" +
+                "            #include \"Includes/lil_common_appdata.hlsl\"\n" +
+                "            #include \"oas_pass_fakeshadow.hlsl\"\n" +
+                "\n" +
+                "            *LIL_SUBSHADER_INSERT_POST*\n" +
+                "            ENDHLSL\n" +
+                "        }\n" +
+                "\n" +
+                "        *LIL_INSERT_PASS_POST*\n" +
+                "    }\n" +
+                "    Fallback \"Unlit/Texture\"\n";
+        }
+
+        private static string BuildFakeShadowPassHlsl()
+        {
+            return
+                $"// {GeneratorVersionMarker} - OpenAvatarShield lilToon FakeShadow Pass (OSC XTEA + 0-CRT Tex/Mat)\n" +
+                "#ifndef OAS_PASS_FORWARD_FAKESHADOW_INCLUDED\n" +
+                "#define OAS_PASS_FORWARD_FAKESHADOW_INCLUDED\n" +
+                "\n" +
+                "#if !defined(LIL_CUSTOM_V2F_MEMBER)\n" +
+                "    #define LIL_CUSTOM_V2F_MEMBER(id0,id1,id2,id3,id4,id5,id6,id7)\n" +
+                "#endif\n" +
+                "\n" +
+                "struct v2f\n" +
+                "{\n" +
+                "    float4 positionCS   : SV_POSITION;\n" +
+                "    float2 uv0          : TEXCOORD0;\n" +
+                "    LIL_VERTEXLIGHT_FOG_COORDS(1)\n" +
+                "    #if defined(LIL_HDRP) || defined(LIL_V2F_FORCE_POSITION_WS)\n" +
+                "        float3 positionWS   : TEXCOORD2;\n" +
+                "    #endif\n" +
+                "    LIL_CUSTOM_V2F_MEMBER(3,4,5,6,7,8,9,10)\n" +
+                "    LIL_VERTEX_INPUT_INSTANCE_ID\n" +
+                "    LIL_VERTEX_OUTPUT_STEREO\n" +
+                "};\n" +
+                "\n" +
+                "v2f vert(appdata input)\n" +
+                "{\n" +
+                "    v2f output;\n" +
+                "    LIL_INITIALIZE_STRUCT(v2f, output);\n" +
+                "\n" +
+                "    if(_Invisible) return output;\n" +
+                "\n" +
+                "    LIL_SETUP_INSTANCE_ID(input);\n" +
+                "    LIL_TRANSFER_INSTANCE_ID(input, output);\n" +
+                "    LIL_INITIALIZE_VERTEX_OUTPUT_STEREO(output);\n" +
+                "\n" +
+                "    float3 _oasPos = input.positionOS.xyz;\n" +
+                "    float4 _oasMeta = float4(input.uv3, input.uv4);\n" +
+                "    OasOscDecryptVertexWithParams(\n" +
+                "        _oasPos, input.normalOS, input.tangentOS, _oasMeta,\n" +
+                "        _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,\n" +
+                "        _OasSaltLo, _OasSaltHi, _OasAmplitudeScale);\n" +
+                "    input.positionOS.xyz = _oasPos;\n" +
+                "\n" +
+                "    LIL_VERTEX_POSITION_INPUTS(input.positionOS, vertexInput);\n" +
+                "    #if defined(LIL_HDRP)\n" +
+                "        LIL_VERTEX_NORMAL_INPUTS(input.normalOS, vertexNormalInput);\n" +
+                "        lilFragData fd = lilInitFragData();\n" +
+                "        LIL_GET_HDRPDATA(vertexInput,fd);\n" +
+                "        float3 lightColor;\n" +
+                "        float3 lightDirection;\n" +
+                "        lilGetLightDirectionAndColor(lightDirection, lightColor, posInput);\n" +
+                "        lightDirection = normalize(lightDirection * Luminance(lightColor) + unity_SHAr.xyz * 0.333333 + unity_SHAg.xyz * 0.333333 + unity_SHAb.xyz * 0.333333 + float3(0.0,0.001,0.0));\n" +
+                "        output.positionWS = vertexInput.positionWS;\n" +
+                "    #else\n" +
+                "        float3 _oasFsVec = mul((float3x3)LIL_MATRIX_M, _FakeShadowVector.xyz);\n" +
+                "        float _oasFsLenSq = dot(_oasFsVec, _oasFsVec);\n" +
+                "        float3 _oasFsDir = (_oasFsLenSq > 1e-12) ? (_oasFsVec * rsqrt(_oasFsLenSq)) : float3(0.0, 0.0, 0.0);\n" +
+                "        float3 lightDirection = normalize(lilGetLightDirection() + length(_FakeShadowVector.xyz) * _oasFsDir);\n" +
+                "    #endif\n" +
+                "    float4 lightShift = mul(LIL_MATRIX_VP, float4(lightDirection * _FakeShadowVector.w, 0));\n" +
+                "    output.positionCS = vertexInput.positionCS;\n" +
+                "    output.positionCS -= lightShift;\n" +
+                "    output.uv0 = input.uv0 * _MainTex_ST.xy + _MainTex_ST.zw;\n" +
+                "    LIL_TRANSFER_FOG(vertexInput, output);\n" +
+                "\n" +
+                "    return output;\n" +
+                "}\n" +
+                "\n" +
+                "float4 frag(v2f input) : SV_Target\n" +
+                "{\n" +
+                "    LIL_SETUP_INSTANCE_ID(input);\n" +
+                "    LIL_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);\n" +
+                "    lilFragData fd = lilInitFragData();\n" +
+                "\n" +
+                "    fd.uv0 = input.uv0;\n" +
+                "    if (fmod(floor(_OasMatObfuscated + 0.5), 2.0) >= 0.5)\n" +
+                "    {\n" +
+                "        fd.uv0 = OasOscDecryptMainUv(\n" +
+                "            fd.uv0,\n" +
+                "            _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,\n" +
+                "            _OasSaltLo, _OasSaltHi);\n" +
+                "    }\n" +
+                "    #if defined(LIL_HDRP) || defined(LIL_V2F_FORCE_POSITION_WS)\n" +
+                "        fd.positionWS = input.positionWS;\n" +
+                "    #endif\n" +
+                "    LIL_GET_HDRPDATA(input,fd);\n" +
+                "    #if defined(LIL_HDRP)\n" +
+                "        fd.V = normalize(lilViewDirection(fd.positionWS));\n" +
+                "    #endif\n" +
+                "    if (_OasTexEncrypted > 0.5)\n" +
+                "    {\n" +
+                "        float2 _oasDx = ddx(fd.uv0);\n" +
+                "        float2 _oasDy = ddy(fd.uv0);\n" +
+                "        uint _oasPerm = 0u;\n" +
+                "        float2 _oasDstUv = OasOscComputeFeistelUv(\n" +
+                "            fd.uv0, _OasMainTex_TexelSize,\n" +
+                "            _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,\n" +
+                "            _OasSaltLo, _OasSaltHi, _oasPerm);\n" +
+                "        float4 _oasEnc = LIL_SAMPLE_2D_GRAD(_OasMainTex, sampler_MainTex, _oasDstUv, _oasDx, _oasDy);\n" +
+                "        fd.col = float4(OasUnpermuteRgb3(_oasEnc.rgb, _oasPerm), _oasEnc.a);\n" +
+                "    }\n" +
+                "    else\n" +
+                "    {\n" +
+                "        fd.col = LIL_SAMPLE_2D(_MainTex, sampler_MainTex, fd.uv0);\n" +
+                "    }\n" +
+                "    fd.col *= OasOscDecryptColor(\n" +
+                "        _Color, _OasMatObfuscated, 1u,\n" +
+                "        _OasKey0, _OasKey1, _OasKey2, _OasKey3, _OasKey4, _OasKey5, _OasKey6, _OasKey7,\n" +
+                "        _OasSaltLo, _OasSaltHi);\n" +
+                "    LIL_HDRP_DEEXPOSURE(fd.col);\n" +
+                "    float4 fogColor = float4(1,1,1,1);\n" +
+                "    LIL_APPLY_FOG_COLOR(fd.col, input, fogColor);\n" +
+                "    return fd.col;\n" +
+                "}\n" +
+                "\n" +
                 "#endif\n";
         }
 
